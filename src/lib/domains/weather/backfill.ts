@@ -55,15 +55,65 @@ export function buildArchiveUrl(
   );
 }
 
+// FIXED 2026-11-28: a 20-year/29-cluster backfill makes hundreds of chunk
+// requests over a job's lifetime, run back-to-back with only a 1s pacing
+// gap between chunks (runBackfillTick's own delayBetweenChunksMs) — well
+// under Open-Meteo's documented free-tier caps (600/min, 5,000/hour,
+// 10,000/day) on its own, but GitHub Actions runners share outbound IP
+// pools with every other job on the same host, so a 429 can originate from
+// *other* projects' traffic hitting the same shared IP, not just this job's
+// own request rate — a real risk this codebase has no control over. Before
+// this fix, any single HTTP 429 (or any other non-OK status) killed the
+// whole tick immediately via runBackfillTick's catch block, marking the job
+// "failed" even though a 429 is often a few-seconds-transient condition.
+// This adds a short, bounded retry for 429 specifically (not other
+// statuses, which usually indicate a real problem worth surfacing to a
+// human immediately per runBackfillTick's own "never throws on a single
+// chunk failure... a human decides whether to retry" design) — honoring
+// the upstream Retry-After header when present, capped so the total retry
+// time stays comfortably inside runBackfillTick's 45s default time budget
+// even for the last chunk of a tick. If it's still 429 after the retries,
+// this still throws and the job still goes "failed" as before — a
+// persistent 429 (e.g. a genuinely exhausted daily quota) should surface,
+// not be silently retried forever burning more of that same quota.
+const MAX_429_RETRIES = 3;
+const MAX_RETRY_DELAY_MS = 8_000;
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function parseRetryAfterMs(res: Response): number | null {
+  const header = res.headers.get("retry-after");
+  if (!header) return null;
+  const asSeconds = Number(header);
+  if (Number.isFinite(asSeconds)) return asSeconds * 1000;
+  const asDate = Date.parse(header);
+  return Number.isFinite(asDate) ? Math.max(0, asDate - Date.now()) : null;
+}
+
 export async function fetchWeatherBackfillChunk(
   clusters: ClusterRow[],
   startDate: string,
   endDate: string
 ): Promise<OpenMeteoLocation[]> {
   const url = buildArchiveUrl(clusters, startDate, endDate);
-  const res = await fetch(url, { cache: "no-store", signal: AbortSignal.timeout(20_000) });
+
+  let res: Response;
+  let attempt = 0;
+  for (;;) {
+    res = await fetch(url, { cache: "no-store", signal: AbortSignal.timeout(20_000) });
+    if (res.ok || res.status !== 429 || attempt >= MAX_429_RETRIES) break;
+    const retryAfterMs = parseRetryAfterMs(res);
+    const backoffMs = Math.min(retryAfterMs ?? 2_000 * 2 ** attempt, MAX_RETRY_DELAY_MS);
+    await sleep(backoffMs);
+    attempt += 1;
+  }
   if (!res.ok) {
-    throw new Error(`Open-Meteo archive request failed: HTTP ${res.status}`);
+    throw new Error(
+      `Open-Meteo archive request failed: HTTP ${res.status}` +
+        (res.status === 429 ? ` (after ${attempt} retr${attempt === 1 ? "y" : "ies"})` : "")
+    );
   }
   const raw: unknown = await res.json();
   const parsed = OpenMeteoResponseSchema.safeParse(raw);

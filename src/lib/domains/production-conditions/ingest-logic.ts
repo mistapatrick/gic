@@ -149,7 +149,26 @@ export const TRACKED_COMMODITIES: TrackedCommodity[] = [
   { commodity: "Watermelons", itemNameVariants: ["watermelons"] },
   { commodity: "Melonseed", itemNameVariants: ["melonseed", "melon seed"] }, // FAO code 0299 — Nigeria's "egusi"; FAOSTAT's own data shows Nigeria as the world's largest producer
   { commodity: "Tomatoes", itemNameVariants: ["tomatoes"] },
-  { commodity: "Chillies and peppers, green", itemNameVariants: ["chillies and peppers, green", "chillies and peppers"] }, // FAO code 0401 — FAOSTAT has no separate "bell pepper" item; this combined item covers both chillies and sweet/bell peppers together
+  // FAO code 0401 — FAOSTAT has no separate "bell pepper" item; this combined
+  // item covers both chillies and sweet/bell peppers together. FIXED
+  // 2026-11-28: the variant list used to also include the bare fallback
+  // "chillies and peppers" (no "green" qualifier). Because matchCommodity()
+  // matches by *startsWith*, that fallback is also a prefix of FAOSTAT's
+  // separate "Chillies and peppers, dry (Capsicum spp., Pimenta spp.), raw"
+  // item (FAO code 01652) — a genuinely different, untracked item — so both
+  // collapsed onto this one commodity. For the same (metric, year), that
+  // produced two rows with the identical (commodity, metric, year, region)
+  // key in one upsert batch, which Postgres rejects with "ON CONFLICT DO
+  // UPDATE command cannot affect row a second time." Confirmed against a
+  // real FAOSTAT bulk export (2026-11-28) that includes both items for
+  // Nigeria. This collision risk is identical on the live weekly cron path
+  // (ingest-logic.ts's own FaostatRecordSchema parsing fetches every
+  // item/element FAOSTAT returns, then filters by this same matchCommodity()
+  // — it just hasn't hit a bulk upload with both items present yet), so
+  // this was not just a bulk-upload edge case. The "green" variant alone
+  // already matches FAOSTAT's full item name via startsWith; no bare
+  // fallback is needed.
+  { commodity: "Chillies and peppers, green", itemNameVariants: ["chillies and peppers, green"] },
   { commodity: "Sweet potatoes", itemNameVariants: ["sweet potatoes"] },
   { commodity: "Potatoes", itemNameVariants: ["potatoes"] }, // Nigeria's "Irish potato" (vs. sweet potato) — FAOSTAT's plain item name is just "Potatoes"
   { commodity: "Pineapples", itemNameVariants: ["pineapples"] }, // FAO code 0574
