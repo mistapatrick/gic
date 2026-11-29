@@ -29,6 +29,11 @@ interface ObservationRow {
 interface PublishedManualEntry {
   entry_date: string;
   payload: CommodityPriceEntryPayload;
+  // ADDED 2026-11-28: was fetched nowhere — source_note sits on the
+  // manual_data_entries row itself, not inside payload, and used to be
+  // dropped at the query boundary before normalizeManualCommodityEntry ever
+  // saw it. See price-types.ts's NormalizedPriceObservation.sourceNote.
+  source_note: string | null;
 }
 
 // Generous enough to cover the latest period for every (commodity, source)
@@ -139,7 +144,7 @@ export function CommodityPricesCard() {
             .limit(RECENT_OBSERVATIONS_LIMIT),
           supabase
             .from("manual_data_entries")
-            .select("entry_date, payload")
+            .select("entry_date, payload, source_note")
             .eq("domain", "commodity_prices")
             .eq("status", "published")
             .order("entry_date", { ascending: false })
@@ -167,7 +172,12 @@ export function CommodityPricesCard() {
           }));
 
         const manual: NormalizedPriceObservation[] = ((manualRes.data as PublishedManualEntry[]) ?? []).map(
-          (entry) => normalizeManualCommodityEntry({ entryDate: entry.entry_date, payload: entry.payload })
+          (entry) =>
+            normalizeManualCommodityEntry({
+              entryDate: entry.entry_date,
+              payload: entry.payload,
+              sourceNote: entry.source_note,
+            })
         );
 
         setReconciled(reconcileCommodityPrices([...automated, ...manual]));

@@ -18,15 +18,32 @@ describe("buildCompactProductionTelemetry", () => {
     expect(text).toContain("yield 1.8 t/ha (2023)");
   });
 
-  it("keeps at most the two most recent years per metric, newest first", () => {
+  it("sorts each metric's years newest first", () => {
     const rows: ProductionBriefRow[] = [
       { commodity: "Sorghum", metric: "production_quantity", value: 100, unit: "t", year: 2020 },
       { commodity: "Sorghum", metric: "production_quantity", value: 200, unit: "t", year: 2022 },
       { commodity: "Sorghum", metric: "production_quantity", value: 300, unit: "t", year: 2023 },
     ];
     const text = buildCompactProductionTelemetry(rows);
-    expect(text).toContain("300 t (2023), 200 t (2022)");
-    expect(text).not.toContain("100 t (2020)");
+    expect(text).toContain("300 t (2023), 200 t (2022), 100 t (2020)");
+  });
+
+  // FIXED 2026-11-28: this used to assert the opposite — that only the two
+  // most recent years survived — which was the exact bug behind scenario
+  // and AI-synthesis text citing only "2024 vs 2023" regardless of how
+  // much FAOSTAT history (2000-2026) the database actually held. See the
+  // MAX_YEARS_PER_METRIC comment in brief-logic.ts.
+  it("keeps the full history per metric, not just the latest year or two", () => {
+    const rows: ProductionBriefRow[] = Array.from({ length: 20 }, (_, i) => ({
+      commodity: "Sorghum",
+      metric: "production_quantity" as const,
+      value: i,
+      unit: "t",
+      year: 2000 + i,
+    }));
+    const text = buildCompactProductionTelemetry(rows);
+    expect(text).toContain("19 t (2019)");
+    expect(text).toContain("0 t (2000)");
   });
 
   it("handles multiple commodities independently", () => {

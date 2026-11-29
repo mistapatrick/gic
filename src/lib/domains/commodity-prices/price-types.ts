@@ -76,6 +76,16 @@ export function priceTypeForSource(
 export function normalizeManualCommodityEntry(entry: {
   entryDate: string;
   payload: CommodityPriceEntryPayload;
+  // ADDED 2026-11-28: the manual_data_entries row's own sourceNote (a
+  // sibling column to payload, not part of it — see entry-schema.ts's own
+  // comment) used to be dropped entirely at this normalization step, even
+  // though it's exactly where a staffer records the qualitative context a
+  // bare price figure can't carry on its own: which report page a number
+  // came from, whether it's a season-opening/peak/closing quote, or a
+  // stated year-on-year change. Optional and defaulted to null so every
+  // existing caller (and every existing test) that doesn't pass it keeps
+  // working unchanged.
+  sourceNote?: string | null;
 }): NormalizedPriceObservation {
   return {
     commodity: entry.payload.commodity,
@@ -87,6 +97,7 @@ export function normalizeManualCommodityEntry(entry: {
     periodDate: entry.entryDate,
     region: entry.payload.market,
     rawItemLabel: entry.payload.commodity,
+    sourceNote: entry.sourceNote ?? null,
   };
 }
 
@@ -100,6 +111,17 @@ export interface NormalizedPriceObservation {
   periodDate: string; // YYYY-MM-DD
   region: string;
   rawItemLabel?: string | null;
+  /** ADDED 2026-11-28: free-text provenance/qualitative context for this one
+   * observation — e.g. "AFEX 2026 Wet Season Crop Production Report p.28 —
+   * domestic price, down 40.6% y/y". Only ever populated for a manual entry
+   * (an automated commodity_price_observations row has no equivalent column
+   * today); surfaced in buildCompactPriceTelemetry below so this context
+   * reaches the scenario-generation prompt instead of being silently
+   * dropped, which is what let a genuinely sparse, irregularly-dated AFEX
+   * series (a handful of season-opening/peak/closing quotes rather than a
+   * uniform monthly series) still carry real analytical value into a
+   * generated scenario. */
+  sourceNote?: string | null;
 }
 
 export interface ReconciledCommodityPrice {
@@ -194,8 +216,27 @@ export function reconcileCommodityPrices(
  * as the production-conditions equivalent: NBS, World Bank RTFP and AFEX
  * each update on their own cadence, so interleaving them by date would make
  * a within-source trend harder to read than grouping by source first.
+ *
+ * RETUNED 2026-11-28: was a hard `.slice(0, 4)` — the exact same "latest
+ * N only" truncation already found and fixed in
+ * production-conditions/brief-logic.ts's buildCompactProductionTelemetry()
+ * the same day, just not yet applied here. A real AFEX extract (a season's
+ * worth of season-opening/peak/closing quotes for one commodity) routinely
+ * has 5-7 dated points, more than 4 — exactly the shape of data this cap
+ * would have silently truncated. Replaced with the same generous, purely
+ * defensive ceiling used over there, rather than a number tuned to look
+ * right against one example file.
  */
-const MAX_PERIODS_PER_SOURCE = 4;
+const MAX_PERIODS_PER_SOURCE = 60;
+
+/** A sourceNote longer than this is truncated (with an ellipsis) before
+ * being included in the compact telemetry text — keeps one unusually long
+ * manual note from dominating the prompt, while still comfortably fitting
+ * the AFEX-report-citation style notes this was built for (typically under
+ * 120 characters; see entry-schema.ts's sourceNote field cap of 500, which
+ * is sized for the source_note column generally, not for what's worth
+ * repeating into an AI prompt for every period). */
+const MAX_SOURCE_NOTE_CHARS = 160;
 
 export function buildCompactPriceTelemetry(observations: NormalizedPriceObservation[]): string {
   const bySource = new Map<string, NormalizedPriceObservation[]>();
@@ -213,7 +254,15 @@ export function buildCompactPriceTelemetry(observations: NormalizedPriceObservat
       .sort((a, b) => (a.periodDate < b.periodDate ? 1 : -1))
       .slice(0, MAX_PERIODS_PER_SOURCE);
     const figs = sorted
-      .map((o) => `${o.currency} ${o.value.toLocaleString()}/${o.unit} (${o.periodDate})`)
+      .map((o) => {
+        const base = `${o.currency} ${o.value.toLocaleString()}/${o.unit} (${o.periodDate})`;
+        if (!o.sourceNote) return base;
+        const note =
+          o.sourceNote.length > MAX_SOURCE_NOTE_CHARS
+            ? `${o.sourceNote.slice(0, MAX_SOURCE_NOTE_CHARS - 1)}…`
+            : o.sourceNote;
+        return `${base} — ${note}`;
+      })
       .join(", ");
     lines.push(`${source}: ${figs}`);
   }

@@ -77,6 +77,36 @@ describe("buildScenarioPrompt", () => {
     expect(prompt).toContain("act_a");
     expect(prompt).toContain("act_b");
   });
+
+  it("omits season/weather sections entirely when not given", () => {
+    const prompt = buildScenarioPrompt(baseInput);
+    expect(prompt).not.toContain("Current date and season");
+    expect(prompt).not.toContain("Recent weather telemetry");
+  });
+
+  it("embeds seasonal and weather context when given, and instructs weighing them", () => {
+    const prompt = buildScenarioPrompt({
+      ...baseInput,
+      seasonalContext: "Today's date is 28 November 2026. Nigeria is in the dry season.",
+      weatherContext: "Average rainfall 0.0 mm/cluster/day over the last 30 days.",
+    });
+    expect(prompt).toContain("Current date and season:");
+    expect(prompt).toContain("Nigeria is in the dry season.");
+    expect(prompt).toContain("Recent weather telemetry:");
+    expect(prompt).toContain("0.0 mm/cluster/day");
+    expect(prompt.toLowerCase()).toContain("weigh today's date, the season");
+  });
+
+  // ADDED 2026-11-28: a real AFEX extract is a handful of irregularly-dated
+  // season-opening/peak/closing price quotes, not a uniform series — this
+  // proves the model is told to still produce a scenario from that shape of
+  // data rather than withholding one for lack of history.
+  it("instructs the model not to withhold a scenario for sparse or irregular telemetry", () => {
+    const prompt = buildScenarioPrompt(baseInput).toLowerCase();
+    expect(prompt).toContain("sparse");
+    expect(prompt).toContain("not a reason to withhold a");
+    expect(prompt).toContain("confidence_label");
+  });
 });
 
 describe("ScenarioSetSchema", () => {

@@ -49,6 +49,25 @@ describe("normalizeManualCommodityEntry", () => {
     expect(normalized.priceType).toBe("exchange_spot");
     expect(normalized.value).toBe(345.32);
     expect(normalized.region).toBe("National average");
+    expect(normalized.sourceNote).toBeNull();
+  });
+
+  it("carries a manual entry's sourceNote through (added 2026-11-28)", () => {
+    const normalized = normalizeManualCommodityEntry({
+      entryDate: "2026-01-01",
+      payload: {
+        commodity: "Ginger",
+        market: "National average",
+        price: 12_070_000,
+        unit: "tonne",
+        currency: "NGN",
+        source: "AFEX",
+      },
+      sourceNote: "AFEX 2026 Wet Season Crop Production Report p.32 - 2025/2026 season peak",
+    });
+    expect(normalized.sourceNote).toBe(
+      "AFEX 2026 Wet Season Crop Production Report p.32 - 2025/2026 season peak"
+    );
   });
 });
 
@@ -125,7 +144,7 @@ describe("buildCompactPriceTelemetry", () => {
     expect(wbLine).toBeGreaterThan(nbsLine);
   });
 
-  it("sorts each source's own periods newest-first and caps at 4", () => {
+  it("sorts each source's own periods newest-first", () => {
     const text = buildCompactPriceTelemetry([
       obs({ commodity: "Maize", source: "NBS", value: 100, periodDate: "2026-07-01" }),
       obs({ commodity: "Maize", source: "NBS", value: 200, periodDate: "2026-09-01" }),
@@ -134,9 +153,69 @@ describe("buildCompactPriceTelemetry", () => {
       obs({ commodity: "Maize", source: "NBS", value: 500, periodDate: "2026-11-01" }),
     ]);
     const nbsLine = text.split("\n").find((l) => l.startsWith("NBS:"))!;
-    // newest-first, and only 4 of the 5 periods kept
     expect(nbsLine.indexOf("2026-11-01")).toBeLessThan(nbsLine.indexOf("2026-10-01"));
-    expect(nbsLine).not.toContain("2026-07-01");
+  });
+
+  // RETUNED 2026-11-28 alongside the MAX_PERIODS_PER_SOURCE fix: this used
+  // to assert the old hard 4-period cap. A real AFEX extract routinely has
+  // 5-7 dated points per commodity (season opening/peak/closing across two
+  // seasons), so this now proves the full history survives instead.
+  it("keeps every period for a source, not just the latest few", () => {
+    const text = buildCompactPriceTelemetry([
+      obs({ commodity: "Ginger", source: "AFEX", value: 6_890_000, periodDate: "2024-10-01" }),
+      obs({ commodity: "Ginger", source: "AFEX", value: 14_880_000, periodDate: "2025-06-01" }),
+      obs({ commodity: "Ginger", source: "AFEX", value: 8_840_000, periodDate: "2025-09-01" }),
+      obs({ commodity: "Ginger", source: "AFEX", value: 7_670_000, periodDate: "2025-10-01" }),
+      obs({ commodity: "Ginger", source: "AFEX", value: 12_070_000, periodDate: "2026-01-01" }),
+      obs({ commodity: "Ginger", source: "AFEX", value: 8_140_000, periodDate: "2026-09-01" }),
+    ]);
+    const afexLine = text.split("\n").find((l) => l.startsWith("AFEX:"))!;
+    for (const date of [
+      "2024-10-01",
+      "2025-06-01",
+      "2025-09-01",
+      "2025-10-01",
+      "2026-01-01",
+      "2026-09-01",
+    ]) {
+      expect(afexLine).toContain(date);
+    }
+  });
+
+  it("appends a period's sourceNote when present, truncating an unusually long one", () => {
+    const short = buildCompactPriceTelemetry([
+      obs({
+        commodity: "Maize",
+        source: "AFEX",
+        value: 348_143,
+        unit: "tonne",
+        periodDate: "2025-12-01",
+        sourceNote: "AFEX 2026 Wet Season Crop Production Report p.28 - domestic price, down 40.6% y/y",
+      }),
+    ]);
+    expect(short).toContain(
+      "— AFEX 2026 Wet Season Crop Production Report p.28 - domestic price, down 40.6% y/y"
+    );
+
+    const long = buildCompactPriceTelemetry([
+      obs({
+        commodity: "Maize",
+        source: "AFEX",
+        value: 348_143,
+        periodDate: "2025-12-01",
+        sourceNote: "x".repeat(200),
+      }),
+    ]);
+    const afexLine = long.split("\n").find((l) => l.startsWith("AFEX:"))!;
+    expect(afexLine).toContain("…");
+    expect(afexLine.length).toBeLessThan(300);
+  });
+
+  it("omits the dash-note suffix entirely when sourceNote is absent", () => {
+    const text = buildCompactPriceTelemetry([
+      obs({ commodity: "Maize", source: "NBS", value: 500, periodDate: "2026-11-01" }),
+    ]);
+    expect(text).not.toContain("—");
   });
 
   it("includes currency, value and unit per period", () => {

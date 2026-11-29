@@ -55,11 +55,26 @@ const METRIC_LABEL: Record<ProductionMetric, string> = {
   producing_animals_slaughtered: "producing animals/slaughtered",
 };
 
+// Defensive upper bound only — NOT a design truncation. GIC's own FAOSTAT
+// backfill spans 2000 to date (at most ~26 points per metric), so this cap
+// exists purely so a single malformed/duplicate-heavy upload can't blow up
+// the prompt; real data should never come close to hitting it.
+//
+// FIXED 2026-11-28: this used to be a hard `.slice(0, 2)` — latest two
+// years only, regardless of how much history the database actually held.
+// That is exactly why the AI synthesis and every scenario generated from
+// this telemetry only ever cited the most recent year against the one
+// before it (e.g. "2024 production... compared to 2023 figures"), even
+// after the user's full 2000-2026 FAOSTAT backfill was loaded — per the
+// user's 2026-11-28 report that the AI agent should "analyse the entire
+// historical data," not just the latest year or two.
+const MAX_YEARS_PER_METRIC = 60;
+
 /**
  * Groups rows by commodity, then by metric, sorting each metric's years
- * newest-first and keeping at most the two most recent years (enough for a
- * year-over-year comparison without flooding the prompt as more years
- * accumulate). Pure and order-independent on input.
+ * newest-first and including the full available history per metric (see
+ * MAX_YEARS_PER_METRIC above for why there's still a defensive cap). Pure
+ * and order-independent on input.
  */
 export function buildCompactProductionTelemetry(rows: ProductionBriefRow[]): string {
   const byCommodity = new Map<string, ProductionBriefRow[]>();
@@ -80,7 +95,7 @@ export function buildCompactProductionTelemetry(rows: ProductionBriefRow[]): str
 
     const parts: string[] = [];
     for (const [metric, metricRows] of byMetric) {
-      const sorted = [...metricRows].sort((a, b) => b.year - a.year).slice(0, 2);
+      const sorted = [...metricRows].sort((a, b) => b.year - a.year).slice(0, MAX_YEARS_PER_METRIC);
       const figs = sorted.map((r) => `${r.value.toLocaleString()} ${r.unit} (${r.year})`).join(", ");
       parts.push(`${METRIC_LABEL[metric]} ${figs}`);
     }
@@ -94,11 +109,13 @@ export function buildCompactProductionTelemetry(rows: ProductionBriefRow[]): str
 export function buildProductionBriefPrompt(compactTelemetry: string): string {
   return (
     "You are an agricultural data analyst for Growthly Intelligence Centre, a Nigeria-focused " +
-    "agricultural data product. Below are the most recent FAOSTAT-sourced national production " +
-    "figures for Nigeria's tracked commodities (each line: commodity, then its most recent " +
-    "1-2 years of production/yield/area-harvested figures, newest first).\n\n" +
+    "agricultural data product. Below are the FAOSTAT-sourced national production figures for " +
+    "Nigeria's tracked commodities (each line: commodity, then its full available year-by-year " +
+    "history of production/yield/area-harvested figures, newest first).\n\n" +
     `${compactTelemetry}\n\n` +
-    "Write the synthesis and standout insights described in the schema. Use only the figures " +
-    "given above — never invent a year, a figure, or a trend the data doesn't support."
+    "Write the synthesis and standout insights described in the schema. Use the full history " +
+    "given above (not just the latest year) wherever it supports a meaningful multi-year or " +
+    "long-run trend observation — never invent a year, a figure, or a trend the data doesn't " +
+    "support."
   );
 }

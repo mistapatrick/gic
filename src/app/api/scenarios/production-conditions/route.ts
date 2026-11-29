@@ -12,6 +12,11 @@ import {
   type ProductionBriefRow,
 } from "@/lib/domains/production-conditions/brief-logic";
 import { getCropCategory } from "@/lib/domains/production-conditions/crop-emoji";
+import {
+  getNigeriaSeasonCalendarNote,
+  getCommoditySeasonCalendarContext,
+} from "@/lib/domains/crop-calendar/season-context";
+import { fetchRecentNationalWeatherContext } from "@/lib/domains/weather/national-weather-context";
 
 /**
  * Sub-phase 6 Step 2 pilot route (production_conditions side) — see
@@ -126,7 +131,19 @@ export async function POST(req: NextRequest) {
 
   const compactTelemetry = buildCompactProductionTelemetry(rows);
   const mostRecentAutomated = automated.sort((a, b) => b.year - a.year)[0];
-  const horizon = getProductionConditionsResolutionHorizon(new Date());
+  const now = new Date();
+  const horizon = getProductionConditionsResolutionHorizon(now);
+
+  // Added 2026-11-28 per the user's request that scenario generation
+  // weigh "the current date and historical data... now we are in dry
+  // season where only a few crops are cultivated via irrigation" and
+  // "look at historical weather telemetry, current telemetry before
+  // modelling." getCommoditySeasonCalendarContext() degrades gracefully
+  // (an explanatory "no calendar applies" line) for livestock commodities,
+  // so there's no need to branch on agricultureType here.
+  const seasonalContext =
+    `${getNigeriaSeasonCalendarNote(now)}\n${getCommoditySeasonCalendarContext(commodity)}`;
+  const weatherContext = await fetchRecentNationalWeatherContext(supabase, now);
 
   const input: ScenarioGenerationInput = {
     domain: "production_conditions",
@@ -135,6 +152,8 @@ export async function POST(req: NextRequest) {
     region: "National",
     compactTelemetry,
     resolutionHorizonDescription: horizon.description,
+    seasonalContext,
+    weatherContext,
   };
 
   let scenario;

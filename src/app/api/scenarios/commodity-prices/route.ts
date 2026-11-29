@@ -110,7 +110,7 @@ export async function POST(req: NextRequest) {
       .limit(40),
     supabase
       .from("manual_data_entries")
-      .select("entry_date, payload")
+      .select("entry_date, payload, source_note")
       .eq("domain", "commodity_prices")
       .eq("status", "published"),
   ]);
@@ -125,9 +125,19 @@ export async function POST(req: NextRequest) {
 
   const automated = (observationsRes.data as ObservationRow[]) ?? [];
   const manual: NormalizedPriceObservation[] = (
-    (manualRes.data as { entry_date: string; payload: CommodityPriceEntryPayload }[]) ?? []
+    (manualRes.data as {
+      entry_date: string;
+      payload: CommodityPriceEntryPayload;
+      source_note: string | null;
+    }[]) ?? []
   )
-    .map((entry) => normalizeManualCommodityEntry({ entryDate: entry.entry_date, payload: entry.payload }))
+    .map((entry) =>
+      normalizeManualCommodityEntry({
+        entryDate: entry.entry_date,
+        payload: entry.payload,
+        sourceNote: entry.source_note,
+      })
+    )
     .filter(
       (obs) =>
         obs.commodity === commodity &&

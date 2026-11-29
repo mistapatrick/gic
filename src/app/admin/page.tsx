@@ -7,6 +7,7 @@ import { AdminAccountsPanel } from "@/components/AdminAccountsPanel";
 import { BackfillPanel } from "@/components/BackfillPanel";
 import { ManualEntryReviewPanel } from "@/components/ManualEntryReviewPanel";
 import { ProductionConditionsBulkUploadPanel } from "@/components/ProductionConditionsBulkUploadPanel";
+import { CommodityPricesBulkUploadPanel } from "@/components/CommodityPricesBulkUploadPanel";
 import { BACKFILL_DOMAINS } from "@/lib/ingestion/domain-adapters";
 
 export default async function AdminPage() {
@@ -56,6 +57,7 @@ export default async function AdminPage() {
         <div className="mt-6 grid gap-6 lg:grid-cols-2">
           <BackfillPanel domains={BACKFILL_DOMAINS} />
           <ProductionConditionsBulkUploadPanel />
+          <CommodityPricesBulkUploadPanel />
         </div>
 
         <div className="mt-6">

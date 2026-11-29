@@ -109,10 +109,33 @@ export interface ScenarioGenerationInput {
    * compute dates itself).
    */
   resolutionHorizonDescription: string;
+  /** Optional domain-specific "today's date + season" framing — e.g.
+   * crop-calendar/season-context.ts's getNigeriaSeasonCalendarNote() +
+   * getCommoditySeasonCalendarContext() — added 2026-11-28 so a scenario
+   * generated in the dry season reads differently from one generated in
+   * the rains, per the user's explicit request. Optional because not
+   * every domain necessarily has a cultivation calendar to supply;
+   * omitted entirely from the prompt when not given, rather than forcing
+   * every domain to pass a placeholder. */
+  seasonalContext?: string;
+  /** Optional recent weather-telemetry summary — e.g.
+   * weather/national-weather-context.ts's fetchRecentNationalWeatherContext()
+   * — added 2026-11-28 for the same reason: not every domain has (or
+   * needs) a weather grounding, so this is additive rather than
+   * required. */
+  weatherContext?: string;
 }
 
 export function buildScenarioPrompt(input: ScenarioGenerationInput): string {
   const readableDomain = input.domain.replace(/_/g, " ");
+
+  const contextSections = [
+    input.seasonalContext ? `Current date and season:\n${input.seasonalContext}` : null,
+    input.weatherContext ? `Recent weather telemetry:\n${input.weatherContext}` : null,
+  ]
+    .filter((section): section is string => section !== null)
+    .join("\n\n");
+
   return (
     "You are a business and investment analyst for Growthly Intelligence Centre, a " +
     "Nigeria-focused agricultural intelligence product for investors and business owners — " +
@@ -120,12 +143,27 @@ export function buildScenarioPrompt(input: ScenarioGenerationInput): string {
     `${readableDomain} data for ${input.commodity} (${input.agricultureType}) in ` +
     `${input.region}, Nigeria:\n\n` +
     `${input.compactTelemetry}\n\n` +
+    (contextSections ? `${contextSections}\n\n` : "") +
     "Generate exactly three business-outcome scenario branches — do_nothing, act_a, and act_b " +
     "— each framed as what it would mean for someone deciding whether and how to act on this " +
     "commodity. Each branch needs its own predicted range (or null if not sensible), confidence " +
-    "label, and force-majeure caveat.\n\n" +
+    "label, and force-majeure caveat." +
+    (contextSections
+      ? " Weigh today's date, the season, and any weather telemetry above when assessing " +
+        "near-term feasibility — if the commodity is currently off-season for rainfed " +
+        "cultivation, say so plainly and scope near-term branches to what's realistically " +
+        "achievable (e.g. irrigation-dependent activity only) rather than reasoning as if " +
+        "full-season cultivation were underway.\n\n"
+      : "\n\n") +
     `This scenario resolves against ${input.resolutionHorizonDescription}. Never invent a ` +
     "figure, year, or trend the data above doesn't support — ground every branch in what's " +
-    "actually given."
+    "actually given. The telemetry above may be sparse, irregularly spaced, or cover only a " +
+    "handful of data points — a few season-opening/peak/closing price quotes rather than a " +
+    "uniform monthly or annual series, for example. That is not a reason to withhold a " +
+    "scenario or ask for more data: reason over whatever is given, however little of it there " +
+    "is, and let confidence_label (not refusal) carry how much the thinness of the data should " +
+    "temper the prediction. A genuinely single data point with no trend to extrapolate still " +
+    "supports a low-confidence scenario grounded in that one figure — it does not justify an " +
+    "empty or generic response."
   );
 }

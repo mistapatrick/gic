@@ -76,8 +76,29 @@ export function buildArchiveUrl(
 // this still throws and the job still goes "failed" as before — a
 // persistent 429 (e.g. a genuinely exhausted daily quota) should surface,
 // not be silently retried forever burning more of that same quota.
-const MAX_429_RETRIES = 3;
-const MAX_RETRY_DELAY_MS = 8_000;
+//
+// RETUNED 2026-11-28 (same day, second pass): a real run against this exact
+// retry logic still failed with HTTP 429 after exhausting 3 retries, at
+// cursor 2002-07-20 with 1,549,296 rows already safely written — the retry
+// logic worked exactly as designed (it retried, then failed fast rather
+// than hammering Open-Meteo further), it simply wasn't patient enough for
+// this particular rate-limit window. Widened from 3 retries/8s cap to 5
+// retries/15s cap (worst-case total sleep: 2s+4s+8s+15s+15s = 44s across 5
+// attempts) — deliberately NOT pushed further than this, because
+// runBackfillTick's 45s timeBudgetMs is itself sized to leave headroom
+// under Vercel's own ~60s Hobby-tier request ceiling (see that constant's
+// own history); a single chunk's retries eating the *entire* 45s budget
+// would leave no room for the fetch's own latency or the DB write, and
+// risks the request being killed by Vercel's platform timeout instead of
+// failing cleanly with a recorded "failed" status. This still won't
+// out-wait a block that outlasts ~45 seconds (a genuinely exhausted quota,
+// or a long-lived shared-IP-pool block) — that case is expected to still
+// surface as a clean failure, same as before, since the job is idempotent
+// and resumable: re-submitting the same domain/date-range backfill request
+// resumes cleanly from wherever cursor_date stopped, with no duplicate
+// rows and no data lost from what already wrote successfully.
+const MAX_429_RETRIES = 5;
+const MAX_RETRY_DELAY_MS = 15_000;
 
 function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));

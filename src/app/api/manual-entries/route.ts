@@ -1,6 +1,7 @@
 import { NextResponse, type NextRequest } from "next/server";
 import { getCurrentUserRole, getSupabaseServerClient } from "@/lib/supabase/server";
 import { validateManualEntrySubmission } from "@/lib/domains/manual-entries/submission";
+import { writeManualEntry } from "@/lib/domains/manual-entries/submit";
 import { writeAuditLog } from "@/lib/auth/audit";
 
 /**
@@ -34,6 +35,14 @@ import { writeAuditLog } from "@/lib/auth/audit";
  * was already silently broken. Fixed below by accepting both roles and
  * relying on the same domainScope/has_domain_scope() check that already
  * protected a data_entry account's own domain boundary.
+ *
+ * Refactored 2026-11-28: the insert-then-maybe-self-publish logic itself
+ * moved into src/lib/domains/manual-entries/submit.ts's writeManualEntry()
+ * so the new commodity_prices bulk CSV upload
+ * (src/lib/domains/commodity-prices/bulk-entry-upload.ts) can reuse it per
+ * row instead of duplicating it. This route's own behavior — status codes,
+ * audit log calls, response shapes — is unchanged; only where the DB work
+ * itself lives moved.
  */
 
 export async function POST(request: NextRequest) {
@@ -78,29 +87,19 @@ export async function POST(request: NextRequest) {
   }
 
   const supabase = await getSupabaseServerClient();
-  const { data, error } = await supabase
-    .from("manual_data_entries")
-    .insert({
-      domain,
-      entry_date: entryDate,
-      entered_by: role.userId,
-      source_note: sourceNote ?? null,
-      payload,
-      // status is NOT set here — it defaults to 'pending' at the column
-      // level, and the insert RLS policy's WITH CHECK independently
-      // requires status = 'pending' too, so even a modified client request
-      // couldn't make an entry land already published.
-    })
-    .select("id, domain, entry_date, status, created_at")
-    .single();
+  const writeResult = await writeManualEntry(
+    supabase,
+    { userId: role.userId, role: role.role },
+    { domain, entryDate, sourceNote, payload }
+  );
 
-  if (error) {
+  if (!writeResult.ok || !writeResult.entry) {
     await writeAuditLog({
       actorId: role.userId,
       action: "submit_manual_entry",
       targetTable: "manual_data_entries",
       outcome: "failure",
-      changedFields: { error: error.message, domain },
+      changedFields: { error: writeResult.dbError, domain },
     });
     return NextResponse.json({ error: "Failed to save entry" }, { status: 500 });
   }
@@ -109,29 +108,21 @@ export async function POST(request: NextRequest) {
     actorId: role.userId,
     action: "submit_manual_entry",
     targetTable: "manual_data_entries",
-    targetId: String(data.id),
+    targetId: String(writeResult.entry.id),
     outcome: "success",
     changedFields: { domain, entryDate },
   });
 
   // Self-publish: a super_admin's own submission goes live immediately
   // rather than sitting pending for a review that would just be the same
-  // person approving their own entry a second time. This reuses the exact
-  // update the PATCH review route performs ([id]/route.ts) — same RLS
-  // policy ("Super admins review manual entries"), same columns set — just
-  // triggered inline instead of requiring a separate click. A data_entry
-  // account's submission is untouched by this and still lands pending,
-  // awaiting a super_admin's review as before.
+  // person approving their own entry a second time. writeManualEntry above
+  // already performed this (reusing the exact update the PATCH review
+  // route performs — [id]/route.ts — same RLS policy, same columns set);
+  // this just reports it via the audit log, same as before the refactor. A
+  // data_entry account's submission is untouched by this and still lands
+  // pending, awaiting a super_admin's review as before.
   if (role.role === "super_admin") {
-    const { data: published, error: publishError } = await supabase
-      .from("manual_data_entries")
-      .update({ status: "published", reviewed_by: role.userId, reviewed_at: new Date().toISOString() })
-      .eq("id", data.id)
-      .eq("status", "pending")
-      .select("id, domain, entry_date, status, created_at")
-      .maybeSingle();
-
-    if (publishError || !published) {
+    if (writeResult.publishAttemptFailed) {
       // Not lost — the entry is still saved as pending, same as any
       // data_entry submission, just needing a manual publish from /admin
       // (or a retry) instead of the usual instant self-publish.
@@ -139,26 +130,27 @@ export async function POST(request: NextRequest) {
         actorId: role.userId,
         action: "review_manual_entry",
         targetTable: "manual_data_entries",
-        targetId: String(data.id),
+        targetId: String(writeResult.entry.id),
         outcome: "failure",
-        changedFields: { error: publishError?.message ?? "No row updated", status: "published" },
+        changedFields: { error: writeResult.publishError, status: "published" },
       });
-      return NextResponse.json({ entry: data }, { status: 201 });
+      return NextResponse.json({ entry: writeResult.entry }, { status: 201 });
     }
 
-    await writeAuditLog({
-      actorId: role.userId,
-      action: "review_manual_entry",
-      targetTable: "manual_data_entries",
-      targetId: String(data.id),
-      outcome: "success",
-      changedFields: { status: "published", selfPublished: true },
-    });
-
-    return NextResponse.json({ entry: published }, { status: 201 });
+    if (writeResult.selfPublished) {
+      await writeAuditLog({
+        actorId: role.userId,
+        action: "review_manual_entry",
+        targetTable: "manual_data_entries",
+        targetId: String(writeResult.entry.id),
+        outcome: "success",
+        changedFields: { status: "published", selfPublished: true },
+      });
+      return NextResponse.json({ entry: writeResult.entry }, { status: 201 });
+    }
   }
 
-  return NextResponse.json({ entry: data }, { status: 201 });
+  return NextResponse.json({ entry: writeResult.entry }, { status: 201 });
 }
 
 export async function GET(request: NextRequest) {
