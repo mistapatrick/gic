@@ -120,7 +120,34 @@ export function parseFoodSecurityRecords(records: Array<Record<string, unknown>>
     });
   }
 
-  return results.sort((a, b) =>
+  // FIXED 2026-11-29: de-duplicate on the exact tuple backfill.ts's upsert
+  // uses as its onConflict target (location_code, admin1_code, admin2_code,
+  // ipc_phase, ipc_type, reference_period_start). Confirmed in production
+  // 2026-11-29: a real HDX HAPI response contained more than one row
+  // sharing that tuple (the paginated fetch can return overlapping or
+  // revised rows across pages/resources), which made the single combined
+  // upsert statement fail with Postgres's "ON CONFLICT DO UPDATE command
+  // cannot affect row a second time" — that error means the same target
+  // row was hit twice in one statement's VALUES list, not a problem with
+  // any individual row's data. Collapsing duplicates here, keeping
+  // whichever occurrence came later in the response, mirrors what two
+  // separate sequential upserts of the same key would already do, so it
+  // changes nothing about which value wins — it just avoids asking
+  // Postgres to do it twice in one statement.
+  const dedupedByConflictKey = new Map<string, FoodSecurityObservation>();
+  for (const row of results) {
+    const conflictKey = [
+      row.locationCode,
+      row.admin1Code,
+      row.admin2Code,
+      row.ipcPhase,
+      row.ipcType,
+      row.referencePeriodStart,
+    ].join("|");
+    dedupedByConflictKey.set(conflictKey, row);
+  }
+
+  return Array.from(dedupedByConflictKey.values()).sort((a, b) =>
     (a.referencePeriodStart + a.admin1Code + a.admin2Code + a.ipcPhase + a.ipcType).localeCompare(
       b.referencePeriodStart + b.admin1Code + b.admin2Code + b.ipcPhase + b.ipcType
     )

@@ -8,6 +8,7 @@ import { BackfillPanel } from "@/components/BackfillPanel";
 import { ManualEntryReviewPanel } from "@/components/ManualEntryReviewPanel";
 import { ProductionConditionsBulkUploadPanel } from "@/components/ProductionConditionsBulkUploadPanel";
 import { CommodityPricesBulkUploadPanel } from "@/components/CommodityPricesBulkUploadPanel";
+import { WorldBankRtfpUploadPanel } from "@/components/WorldBankRtfpUploadPanel";
 import { BACKFILL_DOMAINS } from "@/lib/ingestion/domain-adapters";
 
 export default async function AdminPage() {
@@ -58,6 +59,7 @@ export default async function AdminPage() {
           <BackfillPanel domains={BACKFILL_DOMAINS} />
           <ProductionConditionsBulkUploadPanel />
           <CommodityPricesBulkUploadPanel />
+          <WorldBankRtfpUploadPanel />
         </div>
 
         <div className="mt-6">

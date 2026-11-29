@@ -69,4 +69,28 @@ describe("parseFoodSecurityRecords", () => {
   it("returns an empty array for no records", () => {
     expect(parseFoodSecurityRecords([])).toEqual([]);
   });
+
+  it("de-duplicates rows sharing the exact onConflict tuple, keeping the later occurrence", () => {
+    // Regression test for a 2026-11-29 production failure: HDX HAPI
+    // returned two rows for the same (location, admin1, admin2, ipc_phase,
+    // ipc_type, reference_period_start) tuple with different population
+    // figures, which made backfill.ts's single combined upsert fail with
+    // Postgres's "ON CONFLICT DO UPDATE command cannot affect row a second
+    // time". The parser must collapse these before they ever reach the
+    // upsert.
+    const revised = { ...baseRow, population_in_phase: "180000" };
+    const result = parseFoodSecurityRecords([baseRow, revised]);
+    expect(result).toHaveLength(1);
+    expect(result[0].populationInPhase).toBe(180000);
+  });
+
+  it("keeps rows with the same location/phase/type but a different reference period", () => {
+    const laterPeriod = {
+      ...baseRow,
+      reference_period_start: "2026-09-01T00:00:00",
+      reference_period_end: "2026-11-30T00:00:00",
+    };
+    const result = parseFoodSecurityRecords([baseRow, laterPeriod]);
+    expect(result).toHaveLength(2);
+  });
 });

@@ -29,12 +29,34 @@ import { GIC_OUTBOUND_HEADERS } from "@/lib/ingestion/outbound-headers";
 
 const CATALOG_URL = "https://microdata.nigerianstat.gov.ng/index.php/catalog/162";
 
+/**
+ * ADDED 2026-11-29: a real production failure (the weekly NBS cron)
+ * surfaced only as `{"error":"fetch failed"}` — the generic message
+ * undici's fetch() throws for a connection-level failure (DNS, TLS,
+ * connection reset/refused), with no indication of which of this file's
+ * two network calls hit it or what the underlying cause was. Node attaches
+ * the real reason to the thrown TypeError's `.cause`, but that was being
+ * dropped: the route only reads `err.message`. Wrapping every fetch() call
+ * through this helper surfaces both the URL and that cause in the message
+ * that actually reaches the GitHub Actions log, without changing any
+ * success-path behavior.
+ */
+async function fetchWithContext(url: string, init: RequestInit, label: string): Promise<Response> {
+  try {
+    return await fetch(url, init);
+  } catch (err) {
+    const cause = err instanceof Error && err.cause ? ` (cause: ${String(err.cause)})` : "";
+    const message = err instanceof Error ? err.message : String(err);
+    throw new Error(`${label} request to ${url} failed: ${message}${cause}`);
+  }
+}
+
 async function fetchCatalogHtml(): Promise<string> {
-  const res = await fetch(CATALOG_URL, {
-    cache: "no-store",
-    signal: AbortSignal.timeout(20_000),
-    headers: GIC_OUTBOUND_HEADERS,
-  });
+  const res = await fetchWithContext(
+    CATALOG_URL,
+    { cache: "no-store", signal: AbortSignal.timeout(20_000), headers: GIC_OUTBOUND_HEADERS },
+    "NBS catalog"
+  );
   if (!res.ok) {
     throw new Error(`NBS catalog request failed: HTTP ${res.status}`);
   }
@@ -135,11 +157,11 @@ export async function fetchNbsBackfillChunk(
     // the small catalog HTML page fetchCatalogHtml() above pulls, and that
     // small-page/big-payload split is exactly where the production
     // conditions and World Bank timeouts turned out to be too short.
-    const res = await fetch(entry.downloadUrl, {
-      cache: "no-store",
-      signal: AbortSignal.timeout(45_000),
-      headers: GIC_OUTBOUND_HEADERS,
-    });
+    const res = await fetchWithContext(
+      entry.downloadUrl,
+      { cache: "no-store", signal: AbortSignal.timeout(45_000), headers: GIC_OUTBOUND_HEADERS },
+      "NBS file download"
+    );
     if (!res.ok) {
       throw new Error(`NBS file download failed (${entry.downloadUrl}): HTTP ${res.status}`);
     }
