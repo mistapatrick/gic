@@ -57,6 +57,23 @@ export async function POST(req: NextRequest) {
   const { obsDate, currentHour } = getLagosDateParts();
   const cutoffHour = getCutoffHour(currentHour);
 
+  // FIXED 2026-11-29: both daily_observed_reports upserts below previously
+  // omitted `generated_at` from their payload. Supabase's upsert (onConflict,
+  // no ignoreDuplicates) compiles to `INSERT ... ON CONFLICT DO UPDATE SET
+  // <only the columns in the payload>` — so a column left out of the payload
+  // is simply never touched by the UPDATE branch, and `generated_at`'s
+  // `default now()` only ever applies on the row's original INSERT. Once a
+  // date's row exists, every later upsert that correctly refreshes
+  // cutoff_hour_wat/cluster_metrics was silently leaving generated_at frozen
+  // at whatever moment first created the row — observed directly against
+  // 2026-11-28's report, which showed cutoff_hour_wat: 23 (a genuinely
+  // complete day, confirmed against observed_hourly) next to a generated_at
+  // nearly 24h stale, dated from the late-firing run that had created the
+  // row as a thin single-hour stub the night before. Computed once per
+  // request so both upserts below (self-heal + primary) that touch a report
+  // in the same run record the same instant.
+  const nowIso = new Date().toISOString();
+
   // 2. Fetch all clusters from Supabase (29 as of migration 0010; this
   //    query has no hardcoded count, so a future cluster addition needs no
   //    change here).
@@ -136,6 +153,7 @@ export async function POST(req: NextRequest) {
                 "This report was reconstructed automatically by the following night's ingestion run, after the scheduled run for this date did not complete in time. No AI synthesis was generated for this catch-up write.",
               regional_insights: [],
               cluster_metrics: backfill.clusterMetrics,
+              generated_at: nowIso,
             },
             { onConflict: "obs_date" }
           );
@@ -217,6 +235,7 @@ export async function POST(req: NextRequest) {
       national_summary: aiBrief.national_summary,
       regional_insights: aiBrief.regional_insights,
       cluster_metrics: clusterMetrics,
+      generated_at: nowIso,
     },
     { onConflict: "obs_date" }
   );
