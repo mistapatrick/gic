@@ -13,6 +13,18 @@ import {
 import type { CommodityPriceEntryPayload } from "@/lib/domains/commodity-prices/entry-schema";
 import { ScenarioPanel } from "@/components/ScenarioPanel";
 import type { ScenarioSet } from "@/lib/scenarios/scenario-logic";
+// Reused as-is from production-conditions: ADDED 2026-12-01 so the Produce
+// Prices list shows the same per-commodity emoji as Produce Stats, rather
+// than a plain text row. getCropEmoji() is an exact-match lookup keyed by
+// the canonical TRACKED_COMMODITIES names (see crop-emoji.ts) — it falls
+// back to the generic seedling emoji for any commodity.commodity string
+// that doesn't match exactly. NBS/World Bank RTFP/FEWS_NET rows are
+// matched by this same canonical-name logic on ingest, so they always
+// resolve to a specific emoji; an AFEX manual entry only does if the
+// staffer typed the commodity exactly as FAOSTAT names it (e.g. "Cocoa
+// beans", not "Cocoa") — a free-form field by design (see
+// entry-schema.ts), so this is a known, honest gap rather than a bug.
+import { getCropEmoji } from "@/lib/domains/production-conditions/crop-emoji";
 
 interface ObservationRow {
   commodity: string;
@@ -225,10 +237,15 @@ export function CommodityPricesCard() {
                 className="border-b border-brand-grey-green/40 pb-2 last:border-none"
               >
                 <div className="flex items-baseline justify-between">
-                  <span className="text-sm font-medium text-brand-ink">
-                    {group.commodity}
-                    <span className="ml-1.5 text-xs font-normal text-brand-muted">
-                      ({group.priceType === "exchange_spot" ? "exchange spot" : group.priceType})
+                  <span className="inline-flex items-center gap-1.5 text-sm font-medium text-brand-ink">
+                    <span className="text-base" aria-hidden="true">
+                      {getCropEmoji(group.commodity)}
+                    </span>
+                    <span>
+                      {group.commodity}
+                      <span className="ml-1.5 text-xs font-normal text-brand-muted">
+                        ({group.priceType === "exchange_spot" ? "exchange spot" : group.priceType})
+                      </span>
                     </span>
                   </span>
                   {group.average !== null && (
