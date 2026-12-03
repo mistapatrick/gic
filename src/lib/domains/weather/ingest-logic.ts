@@ -1,6 +1,36 @@
 import { z } from "zod";
 import type { ClusterMetrics, HourlyPoint, RiskFlag } from "@/lib/types";
 
+// MOVED 2026-12-01 from route.ts, so the new
+// scripts/backfill-missing-weather-synthesis.ts catch-up script (see its own
+// header comment) can generate a real synthesis for a self-healed day
+// against the exact same schema the nightly route uses, rather than a second,
+// drifting copy of it.
+export const AgentReportSchema = z.object({
+  national_summary: z
+    .string()
+    .describe(
+      "Concise 3-sentence factual synthesis of experienced/observed weather across all 29 clusters today. No speculation about tomorrow."
+    ),
+  regional_insights: z.array(
+    z.object({
+      geo_zone: z.string(),
+      headline: z.string(),
+      observed_anomaly: z.string(),
+      agronomic_implication: z.string(),
+    })
+  ),
+});
+
+// The exact text route.ts's self-heal path (step 3b) writes as a backfilled
+// day's national_summary when it deliberately skips the AI call to stay
+// inside Vercel's 60s budget (see that comment for why). Exported so the
+// catch-up script can find these rows by an exact match rather than a
+// fragile substring guess, and so the two places share one literal instead
+// of two that could silently drift apart.
+export const RECONSTRUCTED_NO_SYNTHESIS_SUMMARY =
+  "This report was reconstructed automatically by the following night's ingestion run, after the scheduled run for this date did not complete in time. No AI synthesis was generated for this catch-up write.";
+
 /**
  * Pure, side-effect-free ingestion logic, factored out of the route handler
  * so it can be unit-tested directly (no live Supabase, no live Open-Meteo,
@@ -49,7 +79,8 @@ export function getLagosDateParts(nowUtc: Date = new Date()): {
  * but that `parseIngestionResults` only ever keeps hours matching the single
  * `obsDate` it's called with — so when a run fires late enough to cross the
  * WAT midnight boundary, the previous day's hours are silently discarded even
- * though Open-Meteo's `past_days=1` response already contains all 24 of them.
+ * though Open-Meteo's `past_days=1` response already contains all 29 of them
+ * (originally 24; see migration 0010's 5-cluster addition).
  * That day was then gone for good: nothing else re-requests it. The route
  * now also calls `parseIngestionResults` a second time with
  * `getPreviousLagosDate(obsDate)` and cutoff 23, from the SAME already-fetched
@@ -394,6 +425,15 @@ export function buildCompactTelemetry(clusterMetrics: ClusterMetrics[]) {
   }));
 }
 
+// FIXED 2026-12-01: this hardcoded "24 Nigerian agricultural clusters" was
+// stale since migration 0010 added 5 more (29 total, 2026-11-27) — the sweep
+// that round did to fix every other "24 clusters" string
+// (schema.sql, AgentBriefPanel.tsx, DomainPicker.tsx, GicDashboard.tsx,
+// route.ts, chat-logic.ts, export-logic.ts, README.md) missed this one,
+// since the literal string lives here in ingest-logic.ts, not in route.ts
+// itself. compactTelemetry itself was never wrong (it's built from whatever
+// clusterMetrics the caller passes, with no hardcoded count) — only this
+// prompt text was telling the model the wrong scope every single night.
 export function buildAiPrompt(
   obsDate: string,
   cutoffHour: number,
@@ -401,7 +441,7 @@ export function buildAiPrompt(
 ): string {
   return [
     `Analyze ONLY the following experienced/observed weather telemetry for ${obsDate}`,
-    `(00:00 to ${String(cutoffHour).padStart(2, "0")}:00 WAT) across all 24 Nigerian`,
+    `(00:00 to ${String(cutoffHour).padStart(2, "0")}:00 WAT) across all 29 Nigerian`,
     `agricultural clusters. This is observational data already measured — it is NOT a`,
     `forecast, and you must not speculate about future conditions. Ground every claim`,
     `strictly in the numbers given below; do not invent locations, dates, or figures`,

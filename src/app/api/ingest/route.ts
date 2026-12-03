@@ -6,6 +6,7 @@ import { getServerEnv } from "@/lib/env.server";
 import { getSupabaseAdminClient } from "@/lib/supabase/admin";
 import { isAuthorizedBearer } from "@/lib/auth/cron-auth";
 import {
+  AgentReportSchema,
   buildAiPrompt,
   buildCompactTelemetry,
   buildOpenMeteoUrl,
@@ -14,6 +15,7 @@ import {
   getPreviousLagosDate,
   OpenMeteoResponseSchema,
   parseIngestionResults,
+  RECONSTRUCTED_NO_SYNTHESIS_SUMMARY,
   type ClusterRow,
 } from "@/lib/domains/weather/ingest-logic";
 
@@ -21,21 +23,8 @@ import {
 export const maxDuration = 60;
 export const dynamic = "force-dynamic";
 
-const AgentReportSchema = z.object({
-  national_summary: z
-    .string()
-    .describe(
-      "Concise 3-sentence factual synthesis of experienced/observed weather across all 29 clusters today. No speculation about tomorrow."
-    ),
-  regional_insights: z.array(
-    z.object({
-      geo_zone: z.string(),
-      headline: z.string(),
-      observed_anomaly: z.string(),
-      agronomic_implication: z.string(),
-    })
-  ),
-});
+// AgentReportSchema moved to ingest-logic.ts 2026-12-01 — see that file for
+// why (shared with the new catch-up script for self-healed days).
 
 export async function POST(req: NextRequest) {
   let env;
@@ -149,8 +138,7 @@ export async function POST(req: NextRequest) {
             {
               obs_date: previousDate,
               cutoff_hour_wat: 23,
-              national_summary:
-                "This report was reconstructed automatically by the following night's ingestion run, after the scheduled run for this date did not complete in time. No AI synthesis was generated for this catch-up write.",
+              national_summary: RECONSTRUCTED_NO_SYNTHESIS_SUMMARY,
               regional_insights: [],
               cluster_metrics: backfill.clusterMetrics,
               generated_at: nowIso,

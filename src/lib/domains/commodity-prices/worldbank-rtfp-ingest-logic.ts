@@ -6,78 +6,97 @@ import type { NormalizedPriceObservation } from "@/lib/domains/commodity-prices/
  * production-conditions/ingest-logic.ts and nbs-ingest-logic.ts. See
  * worldbank-rtfp-fetch.ts for the network/catalog-scraping side.
  *
- * CAVEAT, same category as nbs-ingest-logic.ts's: this build environment's
- * network allowlist blocks worldbank.org directly, so the exact CSV column
- * names below are inferred from data-dictionary text excerpts (a
- * same-methodology country's file showed a column literally named
- * "c_rice_fao"), not confirmed against Nigeria's own live file. The "c_"
- * prefix is RTFP's own documented convention for the dataset's best single
- * price estimate per commodity per market per month (as opposed to the
- * "o_"/"h_"/"l_" open/high/low variants also present) — matching on that
- * prefix is a deliberate choice to avoid accidentally picking a less
- * reliable column. If a live file doesn't carry any "c_"-prefixed column
- * matching a tracked commodity, this throws rather than guessing.
+ * UPDATED 2026-12-02: the column names below were originally inferred from
+ * data-dictionary text excerpts (this build environment's network allowlist
+ * blocks worldbank.org directly, so the real file could never be fetched
+ * here) — see git history for that first version. They're now confirmed
+ * against Yusuf's actual downloaded Nigeria file
+ * (NGA_RTFP_mkt_2007_2026-11-17.csv, uploaded through the admin panel and
+ * inspected directly), the first time this matcher has run against real
+ * data. The "c_" prefix is RTFP's own documented convention for the
+ * dataset's best single price estimate per commodity per market per month
+ * (as opposed to the "o_"/"h_"/"l_" open/high/low variants also present).
+ * If a live file doesn't carry a "c_"-prefixed column matching a tracked
+ * commodity, this throws rather than guessing.
  */
 
 export interface WorldBankCommodityVariant {
   commodity: string;
-  columnContains: string[];
+  // The exact "c_"-stripped column suffix(es) this commodity maps to —
+  // e.g. "maize_fao" matches column "c_maize_fao". Exact match, not a
+  // substring/contains test: the real file turned out to carry two
+  // separately tracked items that share a word — "c_maize_fao" (grain) vs
+  // "c_maize_flour" (a different, processed product), and "c_rice" vs
+  // "c_rice_fao" (two distinct tracked rice items) — so a loose "contains
+  // this word" match silently averaged two different goods' prices into
+  // one number for both Maize and Rice until this fix. Each commodity
+  // below maps to exactly the one column confirmed to represent it.
+  columnSuffixes: string[];
 }
 
 /**
- * Conservative and evidence-based, same spirit as NBS's variant table:
- * "Seed cotton" is left out because RTFP tracks FOOD prices specifically,
- * and cotton isn't a food item, so including it would just mean a
- * guaranteed-empty match, not a safety issue.
+ * Confirmed against the real Nigeria RTFP file's header (see UPDATED note
+ * above) except where a comment below says otherwise. "Seed cotton" is
+ * left out entirely because RTFP tracks FOOD prices specifically, and
+ * cotton isn't a food item.
  */
 export const WORLD_BANK_COMMODITY_VARIANTS: WorldBankCommodityVariant[] = [
-  { commodity: "Maize", columnContains: ["maize"] },
-  { commodity: "Rice (paddy)", columnContains: ["rice"] },
-  { commodity: "Sorghum", columnContains: ["sorghum"] },
-  { commodity: "Millet", columnContains: ["millet"] },
-  { commodity: "Cassava", columnContains: ["cassava", "gari"] },
-  { commodity: "Yams", columnContains: ["yam"] },
-  // Deliberately "cowpea"/"cowpeas" only, not a bare "bean"/"beans": a bare
-  // form would also match a "c_cocoa_bean(s)" column (checked later in this
-  // list, for Cocoa beans) before this entry is ever reached, mislabeling
-  // cocoa data as cowpeas. No confirmed Nigeria RTFP column name for cowpeas
-  // exists yet (unlike "c_rice_fao"/"c_maize_fao", seen in a sibling
-  // country's dictionary) — this is the conservative, collision-safe guess.
-  { commodity: "Cowpeas", columnContains: ["cowpea", "cowpeas"] },
-  { commodity: "Groundnuts", columnContains: ["groundnut"] },
-  { commodity: "Soya beans", columnContains: ["soy"] },
-  { commodity: "Cocoa beans", columnContains: ["cocoa"] },
-  { commodity: "Oil palm fruit", columnContains: ["palm"] },
-  { commodity: "Sesame seed", columnContains: ["sesame"] },
-  { commodity: "Cattle meat", columnContains: ["beef", "cattle"] },
-  { commodity: "Cow milk", columnContains: ["milk"] },
+  { commodity: "Maize", columnSuffixes: ["maize_fao"] },
+  // The real file separately tracks "rice" and "rice_fao" as two distinct
+  // items (own o_/h_/l_/c_/inflation_/trust_ column families each) — not
+  // two spellings of the same one. Keeping "_fao" and excluding the bare
+  // column is a judgment call, not a confirmed fact: GIC's own commodity
+  // taxonomy ("Rice (paddy)") is FAOSTAT-derived (see
+  // production-conditions/ingest-logic.ts's TRACKED_COMMODITIES), so the
+  // FAO-aligned item is the more internally-consistent match, but the real
+  // difference between the two RTFP items isn't documented anywhere this
+  // ingestor can reach — the World Bank catalog's "ticker information"
+  // codebook (the second of the three "Get Microdata" downloads) would
+  // settle it. Swap to "rice" instead if that turns out to be the better
+  // series.
+  { commodity: "Rice (paddy)", columnSuffixes: ["rice_fao"] },
+  { commodity: "Sorghum", columnSuffixes: ["sorghum_fao"] },
+  { commodity: "Millet", columnSuffixes: ["millet"] },
+  { commodity: "Cassava", columnSuffixes: ["gari_fao"] },
+  { commodity: "Yams", columnSuffixes: ["yam"] },
+  // The real file has no separate "cowpea(s)" column — Nigeria's RTFP item
+  // is literally named "beans", which in Nigerian market usage means
+  // cowpeas. This is the real column for GIC's tracked "Cowpeas".
+  { commodity: "Cowpeas", columnSuffixes: ["beans"] },
+  // Plural in the real column ("c_groundnuts") — the earlier singular-only
+  // "groundnut" guess never matched it.
+  { commodity: "Groundnuts", columnSuffixes: ["groundnuts"] },
+  // No column for these four in Nigeria's real file at all — confirmed
+  // absent, not just unmatched. Left listed (unconfirmed guesses, unlike
+  // every other entry above) so a future re-release that adds one of them
+  // starts working with no code change, rather than silently staying
+  // absent forever.
+  { commodity: "Soya beans", columnSuffixes: ["soy", "soybean", "soybeans"] },
+  { commodity: "Cocoa beans", columnSuffixes: ["cocoa"] },
+  { commodity: "Oil palm fruit", columnSuffixes: ["palm"] },
+  { commodity: "Sesame seed", columnSuffixes: ["sesame"] },
+  { commodity: "Cattle meat", columnSuffixes: ["meat_beef"] },
+  { commodity: "Cow milk", columnSuffixes: ["milk"] },
 ];
 
 /**
  * Matches a CSV column header to a tracked commodity, only among columns
- * carrying RTFP's "c_" (close/current-estimate) prefix.
- *
- * Deliberately matches whole underscore-delimited segments, not a raw
- * substring search — a naive `.includes("rice")` would also match
- * "c_food_price_index" (the word "price" contains "rice"), silently
- * mislabeling an unrelated index column as a rice price. A commodity
- * written as one word with no delimiter (e.g. a hypothetical "soybean"
- * with no underscore, instead of "soy_bean") would be missed by this —
- * a safe, visible gap (no data point for that commodity) rather than a
- * wrong one, which is the trade this domain consistently makes wherever
- * the live schema can't be confirmed in advance.
+ * carrying RTFP's "c_" (close/current-estimate) prefix, and only on an
+ * exact match of the full suffix after "c_" (see WorldBankCommodityVariant
+ * above for why this isn't a substring/word-contains test).
  */
 export function matchWorldBankColumn(columnName: string): string | null {
   const lower = columnName.toLowerCase();
   if (!lower.startsWith("c_")) return null;
-  const segments = lower.slice(2).split("_");
-  const variant = WORLD_BANK_COMMODITY_VARIANTS.find((v) =>
-    v.columnContains.some((s) => segments.includes(s))
-  );
+  const suffix = lower.slice(2);
+  const variant = WORLD_BANK_COMMODITY_VARIANTS.find((v) => v.columnSuffixes.includes(suffix));
   return variant?.commodity ?? null;
 }
 
-const DATE_COLUMN_NAMES = ["dates", "date"];
+// "price_date" is the real column name (confirmed 2026-12-02, see UPDATED
+// note above) — "dates"/"date" are kept as fallbacks for the hypothetical
+// differently-named schema this list originally guessed at.
+const DATE_COLUMN_NAMES = ["price_date", "dates", "date"];
 const COUNTRY_COLUMN_NAMES = ["iso3", "country_code", "country"];
 
 function normalizePeriod(raw: string): string | null {
