@@ -282,6 +282,7 @@ describe("computeRiskFlags (deterministic agronomic flags)", () => {
     total_precip_mm: 5,
     avg_humidity_pct: 65,
     total_sunshine_hrs: 7,
+    sunshine_data_available: true,
     max_temp_c: 33,
     avg_wind_kmh: 10,
   };
@@ -324,6 +325,23 @@ describe("computeRiskFlags (deterministic agronomic flags)", () => {
     expect(flags).toEqual([expect.objectContaining({ code: "drying_risk", severity: "watch" })]);
   });
 
+  it("flags sunshine data as unavailable, and does NOT fabricate a drying-risk alert, when no reading was obtained (regression: 2026-12-02 production incident)", () => {
+    // Even with humidity/sunshine numbers that would otherwise trigger the
+    // alert-severity drying_risk flag, sunshine_data_available: false must
+    // short-circuit that check entirely — the 0/low total_sunshine_hrs here
+    // is a missing-data default, not a real observation.
+    const flags = computeRiskFlags({
+      ...calm,
+      avg_humidity_pct: 85,
+      total_sunshine_hrs: 0,
+      sunshine_data_available: false,
+    });
+    expect(flags).toEqual([
+      expect.objectContaining({ code: "sunshine_data_unavailable", severity: "info" }),
+    ]);
+    expect(flags.find((f) => f.code === "drying_risk")).toBeUndefined();
+  });
+
   it("flags severe heat at alert severity at/above 42C", () => {
     const flags = computeRiskFlags({ ...calm, max_temp_c: 43 });
     expect(flags).toEqual([expect.objectContaining({ code: "heat_stress", severity: "alert" })]);
@@ -349,6 +367,7 @@ describe("computeRiskFlags (deterministic agronomic flags)", () => {
       total_precip_mm: 60,
       avg_humidity_pct: 65,
       total_sunshine_hrs: 7,
+      sunshine_data_available: true,
       max_temp_c: 43,
       avg_wind_kmh: 50,
     });
@@ -372,10 +391,57 @@ describe("parseIngestionResults attaches risk_flags to every cluster", () => {
         total_precip_mm: clusterMetrics[0]!.total_precip_mm,
         avg_humidity_pct: clusterMetrics[0]!.avg_humidity_pct,
         total_sunshine_hrs: clusterMetrics[0]!.total_sunshine_hrs,
+        sunshine_data_available: clusterMetrics[0]!.sunshine_data_available,
         max_temp_c: clusterMetrics[0]!.max_temp_c,
         avg_wind_kmh: clusterMetrics[0]!.avg_wind_kmh,
       })
     );
+  });
+});
+
+describe("parseIngestionResults: sunshine_data_available (regression: 2026-12-02 production incident)", () => {
+  it("is true when at least one elapsed hour has a real sunshine_duration reading", () => {
+    const obsDate = "2026-03-10";
+    const raw = OpenMeteoResponseSchema.parse([loc(makeHourlyBlock(obsDate, 24))]);
+    const { clusterMetrics } = parseIngestionResults(raw, [CLUSTERS[0]!], obsDate, 21);
+    expect(clusterMetrics[0]!.sunshine_data_available).toBe(true);
+  });
+
+  it("is false when sunshine_duration is null for every elapsed hour (the actual production gap)", () => {
+    const obsDate = "2026-03-10";
+    const block = makeHourlyBlock(obsDate, 24);
+    const allNull = { ...block, sunshine_duration: block.time.map(() => null) };
+    const raw = OpenMeteoResponseSchema.parse([{ hourly: allNull }]);
+    const { clusterMetrics } = parseIngestionResults(raw, [CLUSTERS[0]!], obsDate, 23);
+
+    expect(clusterMetrics[0]!.sunshine_data_available).toBe(false);
+    // Still a plain, non-null number — downstream consumers that don't check
+    // the flag at least get 0 rather than null/undefined/NaN.
+    expect(clusterMetrics[0]!.total_sunshine_hrs).toBe(0);
+  });
+
+  it("is false when the sunshine_duration key is entirely absent from the response", () => {
+    const obsDate = "2026-03-10";
+    const block = makeHourlyBlock(obsDate, 5);
+    const withoutSunshine = {
+      time: block.time,
+      temperature_2m: block.temperature_2m,
+      relative_humidity_2m: block.relative_humidity_2m,
+      precipitation: block.precipitation,
+      wind_speed_10m: block.wind_speed_10m,
+    };
+    const raw = OpenMeteoResponseSchema.parse([{ hourly: withoutSunshine }]);
+    const { clusterMetrics } = parseIngestionResults(raw, [CLUSTERS[0]!], obsDate, 4);
+    expect(clusterMetrics[0]!.sunshine_data_available).toBe(false);
+  });
+
+  it("stays true even if one hour out of the day is null (a normal partial gap, not a wholesale outage)", () => {
+    const obsDate = "2026-03-10";
+    const block = makeHourlyBlock(obsDate, 24);
+    block.sunshine_duration[12] = null as unknown as number; // one hour missing, rest intact
+    const raw = OpenMeteoResponseSchema.parse([{ hourly: block }]);
+    const { clusterMetrics } = parseIngestionResults(raw, [CLUSTERS[0]!], obsDate, 23);
+    expect(clusterMetrics[0]!.sunshine_data_available).toBe(true);
   });
 });
 
@@ -409,11 +475,13 @@ describe("buildCompactTelemetry / buildAiPrompt", () => {
         max_temp_c: 33,
         min_temp_c: 25,
         total_sunshine_hrs: 7,
+        sunshine_data_available: true,
         hourly: [],
         risk_flags: computeRiskFlags({
           total_precip_mm: 60,
           avg_humidity_pct: 65,
           total_sunshine_hrs: 7,
+          sunshine_data_available: true,
           max_temp_c: 33,
           avg_wind_kmh: 10,
         }),
@@ -425,5 +493,36 @@ describe("buildCompactTelemetry / buildAiPrompt", () => {
   it("instructs the model to treat flags as ground truth it must stay consistent with", () => {
     const prompt = buildAiPrompt("2026-03-10", 21, []);
     expect(prompt.toLowerCase()).toContain("ground truth");
+  });
+
+  it("instructs the model on what a null sunHrs means (regression: 2026-12-02 production incident)", () => {
+    const prompt = buildAiPrompt("2026-03-10", 21, []);
+    expect(prompt.toLowerCase()).toContain("null");
+    expect(prompt.toLowerCase()).toContain("sunhrs");
+  });
+
+  it("renders sunHrs as null, not a fabricated 0, when sunshine_data_available is false", () => {
+    const compact = buildCompactTelemetry([
+      {
+        cluster_id: 1,
+        slug: "x",
+        state_label: "X",
+        cluster_name: "X",
+        geo_zone: "South-East",
+        latitude: 0,
+        longitude: 0,
+        total_precip_mm: 0,
+        avg_humidity_pct: 50,
+        avg_wind_kmh: 5,
+        avg_temp_c: 28,
+        max_temp_c: 30,
+        min_temp_c: 24,
+        total_sunshine_hrs: 0,
+        sunshine_data_available: false,
+        hourly: [],
+        risk_flags: [],
+      },
+    ]);
+    expect(compact[0]!.sunHrs).toBeNull();
   });
 });

@@ -18,6 +18,7 @@ function fakeCluster(overrides: Partial<ClusterMetrics> = {}): ClusterMetrics {
     max_temp_c: 35,
     min_temp_c: 20,
     total_sunshine_hrs: 8,
+    sunshine_data_available: true,
     hourly: [],
     risk_flags: [],
     ...overrides,

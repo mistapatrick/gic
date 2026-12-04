@@ -147,6 +147,7 @@ describe("flattenDailyReports", () => {
     max_temp_c: 34,
     min_temp_c: 24,
     total_sunshine_hrs: 6.2,
+    sunshine_data_available: true,
     hourly: [],
     risk_flags: [
       { code: "heavy_rainfall", label: "Elevated rainfall observed", severity: "watch", detail: "x" },

@@ -56,6 +56,15 @@ export interface ClusterMetrics {
   max_temp_c: number;
   min_temp_c: number;
   total_sunshine_hrs: number;
+  // ADDED 2026-12-03: whether Open-Meteo actually returned a usable
+  // sunshine_duration reading for at least one elapsed hour today. When
+  // false, total_sunshine_hrs is a defaulted 0, not a real measurement —
+  // see parseIngestionResults() in ingest-logic.ts for why this exists
+  // (a real production incident: a full-day 0.0 hrs reading for an
+  // equatorial Nigerian cluster, reported by the AI chat assistant as a
+  // confident fact, that turned out to be a missing-data gap, not an
+  // observation).
+  sunshine_data_available: boolean;
   hourly: HourlyPoint[];
   risk_flags: RiskFlag[];
 }

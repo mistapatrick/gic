@@ -209,6 +209,12 @@ export function parseIngestionResults(
     let tempSum = 0;
     let runMax = -Infinity;
     let runMin = Infinity;
+    // ADDED 2026-12-03: counts elapsed hours where Open-Meteo actually
+    // returned a sunshine_duration value (including a real 0, e.g.
+    // nighttime), as opposed to the key being null/missing entirely. See
+    // the `sunshine_data_available` totals field below for why this is
+    // tracked separately from cumSunHrs itself.
+    let sunshineHoursWithData = 0;
 
     times.forEach((t, hIdx) => {
       if (!t.startsWith(obsDate)) return;
@@ -219,8 +225,9 @@ export function parseIngestionResults(
       const rh = Math.min(100, Math.max(0, round(locData.hourly.relative_humidity_2m[hIdx] ?? 0, 0)));
       const rain = round(nonNegative(locData.hourly.precipitation[hIdx] ?? 0), 2);
       const wind = round(nonNegative(locData.hourly.wind_speed_10m[hIdx] ?? 0), 1);
-      const sunSec = locData.hourly.sunshine_duration?.[hIdx] ?? 0;
-      const sunHrs = Math.min(1, round(nonNegative(sunSec) / 3600, 2));
+      const sunRaw = locData.hourly.sunshine_duration?.[hIdx];
+      if (sunRaw !== null && sunRaw !== undefined) sunshineHoursWithData += 1;
+      const sunHrs = Math.min(1, round(nonNegative(sunRaw ?? 0) / 3600, 2));
 
       cumRain = round(cumRain + rain, 2);
       cumSunHrs = round(cumSunHrs + sunHrs, 2);
@@ -268,6 +275,10 @@ export function parseIngestionResults(
       max_temp_c: finalStep?.max_temp_c === -Infinity ? 0 : finalStep?.max_temp_c ?? 0,
       min_temp_c: finalStep?.min_temp_c === Infinity ? 0 : finalStep?.min_temp_c ?? 0,
       total_sunshine_hrs: round(finalStep?.cum_sunshine_hrs ?? 0, 1),
+      // false only when EVERY elapsed hour came back with no sunshine
+      // reading at all (not just a day with a genuinely low/zero total) —
+      // see the production incident note on ClusterMetrics in types.ts.
+      sunshine_data_available: sunshineHoursWithData > 0,
     };
 
     clusterMetrics.push({
@@ -320,6 +331,7 @@ export function computeRiskFlags(m: {
   total_precip_mm: number;
   avg_humidity_pct: number;
   total_sunshine_hrs: number;
+  sunshine_data_available: boolean;
   max_temp_c: number;
   avg_wind_kmh: number;
 }): RiskFlag[] {
@@ -351,7 +363,25 @@ export function computeRiskFlags(m: {
 
   // Humidity + sunshine: post-harvest drying / spoilage / aflatoxin risk —
   // the exact pattern the product-fit critique named as the real moat.
-  if (
+  //
+  // ADDED 2026-12-03: only evaluated when a real sunshine reading was
+  // actually obtained. Production incident: Open-Meteo returned no
+  // sunshine_duration value at all for an equatorial Nigerian cluster for a
+  // full 24-hour cycle; the old code's `?? 0` fallback silently turned that
+  // missing-data gap into a confident "0.0 hrs" figure, which the AI chat
+  // assistant then reported as fact (physically implausible — Nigeria is
+  // nowhere near the poles) and which this very check would have escalated
+  // into a fabricated drying-risk alert. An unmeasured day gets its own
+  // honest flag instead of a guess built on a phantom zero.
+  if (!m.sunshine_data_available) {
+    flags.push({
+      code: "sunshine_data_unavailable",
+      label: "Sunshine data unavailable",
+      severity: "info",
+      detail:
+        "No sunshine-duration reading was available from the weather provider for this cluster today — drying-risk assessment is skipped rather than assumed from a missing value.",
+    });
+  } else if (
     m.avg_humidity_pct >= RISK_THRESHOLDS.dryingAlertHumidityPct &&
     m.total_sunshine_hrs < RISK_THRESHOLDS.dryingAlertMaxSunHrs
   ) {
@@ -420,7 +450,11 @@ export function buildCompactTelemetry(clusterMetrics: ClusterMetrics[]) {
     avgC: m.avg_temp_c,
     maxC: m.max_temp_c,
     minC: m.min_temp_c,
-    sunHrs: m.total_sunshine_hrs,
+    // ADDED 2026-12-03: null (not a fabricated 0) when no real sunshine
+    // reading was obtained — see sunshine_data_available on ClusterMetrics.
+    // buildAiPrompt() below tells the model explicitly what a null here
+    // means, so it reports "data unavailable" instead of "zero hours".
+    sunHrs: m.sunshine_data_available ? m.total_sunshine_hrs : null,
     flags: m.risk_flags.map((f) => f.label),
   }));
 }
@@ -452,6 +486,10 @@ export function buildAiPrompt(
     `cluster must be consistent with its flags (explain/contextualize them in plain`,
     `language) and must never assert an agronomic risk that isn't backed by a flag or`,
     `a plainly-stated number in the telemetry itself.`,
+    "",
+    `A null "sunHrs" value for a cluster means no sunshine reading was available`,
+    `from the weather provider that day — say the data is unavailable for that`,
+    `cluster; never report a null as "zero hours of sunshine" or any other number.`,
     "",
     "Telemetry (JSON):",
     JSON.stringify(compactTelemetry),

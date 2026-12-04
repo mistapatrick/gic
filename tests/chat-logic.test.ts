@@ -92,6 +92,7 @@ describe("buildChatSystemPrompt (grounding & prompt-injection resistance)", () =
         max_temp_c: 31.2,
         min_temp_c: 23.9,
         total_sunshine_hrs: 6.3,
+        sunshine_data_available: true,
         hourly: [],
         risk_flags: [],
       },
@@ -125,5 +126,21 @@ describe("buildChatSystemPrompt (grounding & prompt-injection resistance)", () =
     expect(prompt).not.toMatch(/service_role/i);
     expect(prompt).not.toMatch(/CRON_SECRET/i);
     expect(prompt).not.toMatch(/sk-|AIza/); // common API-key prefixes
+  });
+
+  it("instructs the model that a null total_sunshine_hrs means unavailable, not zero (regression: 2026-12-02 production incident — the AI reported a missing-data gap as a confident 'zero sunlight hours' fact)", () => {
+    const prompt = buildChatSystemPrompt(report);
+    expect(prompt.toLowerCase()).toContain("null total_sunshine_hrs");
+    expect(prompt.toLowerCase()).toContain("unavailable");
+  });
+
+  it("embeds a null (not a fabricated 0) for a cluster whose sunshine data was unavailable", () => {
+    const noSunData: DailyObservedReport = {
+      ...report,
+      cluster_metrics: [{ ...report.cluster_metrics[0]!, total_sunshine_hrs: 0, sunshine_data_available: false }],
+    };
+    const prompt = buildChatSystemPrompt(noSunData);
+    const grounding = JSON.parse(prompt.split("OBSERVED_TELEMETRY (JSON, authoritative — the only source of truth):\n")[1]!);
+    expect(grounding.cluster_metrics[0].total_sunshine_hrs).toBeNull();
   });
 });
