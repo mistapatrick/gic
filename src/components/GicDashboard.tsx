@@ -86,6 +86,11 @@ export default function GicDashboard({
   const [selectedZone, setSelectedZone] = useState<string>("ALL");
   const [activeHour, setActiveHour] = useState<number>(0);
   const [isPlaying, setIsPlaying] = useState<boolean>(true);
+  // Task #110 (added 2026-12-04): which of the 7 charts below is shown in
+  // the mobile single-chart tabbed view (see the "md:hidden" block in the
+  // charts section) — never consulted on md+ screens, where all 7 render at
+  // once in the unchanged grid, same as before this change.
+  const [activeChartKey, setActiveChartKey] = useState<string>("rainfall");
 
   const maxHour = report?.cutoff_hour_wat ?? 23;
 
@@ -203,6 +208,143 @@ export default function GicDashboard({
       </div>
     );
   }
+
+  // Task #110 (added 2026-12-04): the 7 charts' titles/subtitles/markup,
+  // factored into one array so they're defined exactly once and consumed
+  // from two different layouts below (the mobile single-chart tabbed view
+  // and the unchanged md+ full grid) — never duplicated markup that could
+  // drift between the two. A plain const, not memoized: each render already
+  // happens on every activeHour tick (the animation loop), so there's no
+  // stable render to skip between.
+  const CHARTS: Array<{
+    key: string;
+    shortLabel: string;
+    title: string;
+    subtitle: string;
+    render: () => React.ReactNode;
+  }> = [
+    {
+      key: "rainfall",
+      shortLabel: "Rainfall",
+      title: "1. Observed Rainfall (mm)",
+      subtitle: "Hourly & Cumulative Precipitation",
+      render: () => (
+        <ResponsiveContainer width="100%" height="100%">
+          <BarChart data={animatedSeries}>
+            <CartesianGrid strokeDasharray="3 3" stroke={CHART.grid} />
+            <XAxis dataKey="label" tick={{ fill: CHART.axis, fontSize: 10 }} />
+            <YAxis tick={{ fill: CHART.axis, fontSize: 10 }} />
+            <Tooltip contentStyle={tooltipStyle} />
+            <Bar dataKey="cum_precip_mm" name="Cumulative Rain (mm)" fill={CHART.rainfallSoft} radius={[3, 3, 0, 0]} isAnimationActive />
+            <Bar dataKey="precip_mm" name="Hourly Rain (mm)" fill={CHART.rainfall} radius={[3, 3, 0, 0]} isAnimationActive />
+          </BarChart>
+        </ResponsiveContainer>
+      ),
+    },
+    {
+      key: "humidity",
+      shortLabel: "Humidity",
+      title: "2. Humidity (%)",
+      subtitle: "Observed Relative Humidity",
+      render: () => (
+        <ResponsiveContainer width="100%" height="100%">
+          <AreaChart data={animatedSeries}>
+            <CartesianGrid strokeDasharray="3 3" stroke={CHART.grid} />
+            <XAxis dataKey="label" tick={{ fill: CHART.axis, fontSize: 10 }} />
+            <YAxis domain={[0, 100]} tick={{ fill: CHART.axis, fontSize: 10 }} />
+            <Tooltip contentStyle={tooltipStyle} />
+            <Area type="monotone" dataKey="rel_humidity_pct" name="Humidity (%)" stroke={CHART.humidity} fill={CHART.humidity} fillOpacity={0.18} isAnimationActive />
+          </AreaChart>
+        </ResponsiveContainer>
+      ),
+    },
+    {
+      key: "wind",
+      shortLabel: "Wind",
+      title: "3. Wind Speed (km/h)",
+      subtitle: "Observed 10m Surface Wind",
+      render: () => (
+        <ResponsiveContainer width="100%" height="100%">
+          <LineChart data={animatedSeries}>
+            <CartesianGrid strokeDasharray="3 3" stroke={CHART.grid} />
+            <XAxis dataKey="label" tick={{ fill: CHART.axis, fontSize: 10 }} />
+            <YAxis tick={{ fill: CHART.axis, fontSize: 10 }} />
+            <Tooltip contentStyle={tooltipStyle} />
+            <Line type="monotone" dataKey="wind_speed_kmh" name="Wind (km/h)" stroke={CHART.wind} strokeWidth={2} dot={false} isAnimationActive />
+          </LineChart>
+        </ResponsiveContainer>
+      ),
+    },
+    {
+      key: "avgTemp",
+      shortLabel: "Avg Temp",
+      title: "4. Avg Temp (°C)",
+      subtitle: "Cumulative Observed Mean Temperature",
+      render: () => (
+        <ResponsiveContainer width="100%" height="100%">
+          <LineChart data={animatedSeries}>
+            <CartesianGrid strokeDasharray="3 3" stroke={CHART.grid} />
+            <XAxis dataKey="label" tick={{ fill: CHART.axis, fontSize: 10 }} />
+            <YAxis domain={["auto", "auto"]} tick={{ fill: CHART.axis, fontSize: 10 }} />
+            <Tooltip contentStyle={tooltipStyle} />
+            <Line type="monotone" dataKey="avg_temp_c" name="Running Avg (°C)" stroke={CHART.avgTemp} strokeWidth={2} dot={false} isAnimationActive />
+          </LineChart>
+        </ResponsiveContainer>
+      ),
+    },
+    {
+      key: "maxTemp",
+      shortLabel: "Max Temp",
+      title: "5. Max Temp (°C)",
+      subtitle: "Observed Diurnal Peak Progression",
+      render: () => (
+        <ResponsiveContainer width="100%" height="100%">
+          <AreaChart data={animatedSeries}>
+            <CartesianGrid strokeDasharray="3 3" stroke={CHART.grid} />
+            <XAxis dataKey="label" tick={{ fill: CHART.axis, fontSize: 10 }} />
+            <YAxis domain={["auto", "auto"]} tick={{ fill: CHART.axis, fontSize: 10 }} />
+            <Tooltip contentStyle={tooltipStyle} />
+            <Area type="monotone" dataKey="max_temp_c" name="Observed Max (°C)" stroke={CHART.maxTemp} fill={CHART.maxTemp} fillOpacity={0.16} isAnimationActive />
+          </AreaChart>
+        </ResponsiveContainer>
+      ),
+    },
+    {
+      key: "minTemp",
+      shortLabel: "Min Temp",
+      title: "6. Min Temp (°C)",
+      subtitle: "Observed Diurnal Floor Progression",
+      render: () => (
+        <ResponsiveContainer width="100%" height="100%">
+          <AreaChart data={animatedSeries}>
+            <CartesianGrid strokeDasharray="3 3" stroke={CHART.grid} />
+            <XAxis dataKey="label" tick={{ fill: CHART.axis, fontSize: 10 }} />
+            <YAxis domain={["auto", "auto"]} tick={{ fill: CHART.axis, fontSize: 10 }} />
+            <Tooltip contentStyle={tooltipStyle} />
+            <Area type="monotone" dataKey="min_temp_c" name="Observed Min (°C)" stroke={CHART.minTemp} fill={CHART.minTemp} fillOpacity={0.16} isAnimationActive />
+          </AreaChart>
+        </ResponsiveContainer>
+      ),
+    },
+    {
+      key: "sunshine",
+      shortLabel: "Sunshine",
+      title: "7. Sunshine (hrs)",
+      subtitle: "Observed Hourly & Cumulative Bright Sunshine Duration",
+      render: () => (
+        <ResponsiveContainer width="100%" height="100%">
+          <BarChart data={animatedSeries}>
+            <CartesianGrid strokeDasharray="3 3" stroke={CHART.grid} />
+            <XAxis dataKey="label" tick={{ fill: CHART.axis, fontSize: 10 }} />
+            <YAxis tick={{ fill: CHART.axis, fontSize: 10 }} />
+            <Tooltip contentStyle={tooltipStyle} />
+            <Bar dataKey="cum_sunshine_hrs" name="Cumulative Sunshine (hrs)" fill={CHART.sunshineSoft} radius={[3, 3, 0, 0]} isAnimationActive />
+            <Bar dataKey="sunshine_hrs" name="Hourly Sunshine (hrs)" fill={CHART.sunshine} radius={[3, 3, 0, 0]} isAnimationActive />
+          </BarChart>
+        </ResponsiveContainer>
+      ),
+    },
+  ];
 
   return (
     <div className="min-h-screen bg-brand-white text-brand-ink">
@@ -488,94 +630,56 @@ export default function GicDashboard({
           />
         </section>
 
-        {/* 7 location-specific animated graphs */}
-        <section className="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-3">
-          <ChartCard title="1. Observed Rainfall (mm)" subtitle="Hourly & Cumulative Precipitation">
-            <ResponsiveContainer width="100%" height="100%">
-              <BarChart data={animatedSeries}>
-                <CartesianGrid strokeDasharray="3 3" stroke={CHART.grid} />
-                <XAxis dataKey="label" tick={{ fill: CHART.axis, fontSize: 10 }} />
-                <YAxis tick={{ fill: CHART.axis, fontSize: 10 }} />
-                <Tooltip contentStyle={tooltipStyle} />
-                <Bar dataKey="cum_precip_mm" name="Cumulative Rain (mm)" fill={CHART.rainfallSoft} radius={[3, 3, 0, 0]} isAnimationActive />
-                <Bar dataKey="precip_mm" name="Hourly Rain (mm)" fill={CHART.rainfall} radius={[3, 3, 0, 0]} isAnimationActive />
-              </BarChart>
-            </ResponsiveContainer>
-          </ChartCard>
+        {/* 7 location-specific animated graphs. Task #110 (added
+            2026-12-04): below md, all 7 full-height charts used to stack
+            one under another — the single biggest contributor to this
+            page's "too much scrolling" complaint. Below md now shows just
+            ONE chart at a time, picked via the horizontally-scrollable pill
+            bar (same pattern as the zone/cluster pills above), so the
+            default view is one chart-height tall instead of seven. md and
+            up are completely unchanged: the full grid, all 7 visible at
+            once, exactly as before. */}
+        <section>
+          {/* Mobile: tab bar + single active chart */}
+          <div className="md:hidden">
+            <div className="flex gap-1.5 overflow-x-auto pb-1 scrollbar-none">
+              {CHARTS.map((c) => (
+                <button
+                  key={c.key}
+                  type="button"
+                  onClick={() => setActiveChartKey(c.key)}
+                  aria-pressed={c.key === activeChartKey}
+                  className={`shrink-0 rounded-full px-3 py-1.5 text-xs font-semibold transition ${
+                    c.key === activeChartKey
+                      ? "bg-brand-teal text-brand-white shadow"
+                      : "border border-brand-grey-green bg-brand-white text-brand-ink-soft hover:bg-brand-mint-pale"
+                  }`}
+                >
+                  {c.shortLabel}
+                </button>
+              ))}
+            </div>
+            <div className="mt-2.5">
+              {(() => {
+                const active = CHARTS.find((c) => c.key === activeChartKey) ?? CHARTS[0];
+                return (
+                  <ChartCard title={active.title} subtitle={active.subtitle}>
+                    {active.render()}
+                  </ChartCard>
+                );
+              })()}
+            </div>
+          </div>
 
-          <ChartCard title="2. Humidity (%)" subtitle="Observed Relative Humidity">
-            <ResponsiveContainer width="100%" height="100%">
-              <AreaChart data={animatedSeries}>
-                <CartesianGrid strokeDasharray="3 3" stroke={CHART.grid} />
-                <XAxis dataKey="label" tick={{ fill: CHART.axis, fontSize: 10 }} />
-                <YAxis domain={[0, 100]} tick={{ fill: CHART.axis, fontSize: 10 }} />
-                <Tooltip contentStyle={tooltipStyle} />
-                <Area type="monotone" dataKey="rel_humidity_pct" name="Humidity (%)" stroke={CHART.humidity} fill={CHART.humidity} fillOpacity={0.18} isAnimationActive />
-              </AreaChart>
-            </ResponsiveContainer>
-          </ChartCard>
-
-          <ChartCard title="3. Wind Speed (km/h)" subtitle="Observed 10m Surface Wind">
-            <ResponsiveContainer width="100%" height="100%">
-              <LineChart data={animatedSeries}>
-                <CartesianGrid strokeDasharray="3 3" stroke={CHART.grid} />
-                <XAxis dataKey="label" tick={{ fill: CHART.axis, fontSize: 10 }} />
-                <YAxis tick={{ fill: CHART.axis, fontSize: 10 }} />
-                <Tooltip contentStyle={tooltipStyle} />
-                <Line type="monotone" dataKey="wind_speed_kmh" name="Wind (km/h)" stroke={CHART.wind} strokeWidth={2} dot={false} isAnimationActive />
-              </LineChart>
-            </ResponsiveContainer>
-          </ChartCard>
-
-          <ChartCard title="4. Avg Temp (°C)" subtitle="Cumulative Observed Mean Temperature">
-            <ResponsiveContainer width="100%" height="100%">
-              <LineChart data={animatedSeries}>
-                <CartesianGrid strokeDasharray="3 3" stroke={CHART.grid} />
-                <XAxis dataKey="label" tick={{ fill: CHART.axis, fontSize: 10 }} />
-                <YAxis domain={["auto", "auto"]} tick={{ fill: CHART.axis, fontSize: 10 }} />
-                <Tooltip contentStyle={tooltipStyle} />
-                <Line type="monotone" dataKey="avg_temp_c" name="Running Avg (°C)" stroke={CHART.avgTemp} strokeWidth={2} dot={false} isAnimationActive />
-              </LineChart>
-            </ResponsiveContainer>
-          </ChartCard>
-
-          <ChartCard title="5. Max Temp (°C)" subtitle="Observed Diurnal Peak Progression">
-            <ResponsiveContainer width="100%" height="100%">
-              <AreaChart data={animatedSeries}>
-                <CartesianGrid strokeDasharray="3 3" stroke={CHART.grid} />
-                <XAxis dataKey="label" tick={{ fill: CHART.axis, fontSize: 10 }} />
-                <YAxis domain={["auto", "auto"]} tick={{ fill: CHART.axis, fontSize: 10 }} />
-                <Tooltip contentStyle={tooltipStyle} />
-                <Area type="monotone" dataKey="max_temp_c" name="Observed Max (°C)" stroke={CHART.maxTemp} fill={CHART.maxTemp} fillOpacity={0.16} isAnimationActive />
-              </AreaChart>
-            </ResponsiveContainer>
-          </ChartCard>
-
-          <ChartCard title="6. Min Temp (°C)" subtitle="Observed Diurnal Floor Progression">
-            <ResponsiveContainer width="100%" height="100%">
-              <AreaChart data={animatedSeries}>
-                <CartesianGrid strokeDasharray="3 3" stroke={CHART.grid} />
-                <XAxis dataKey="label" tick={{ fill: CHART.axis, fontSize: 10 }} />
-                <YAxis domain={["auto", "auto"]} tick={{ fill: CHART.axis, fontSize: 10 }} />
-                <Tooltip contentStyle={tooltipStyle} />
-                <Area type="monotone" dataKey="min_temp_c" name="Observed Min (°C)" stroke={CHART.minTemp} fill={CHART.minTemp} fillOpacity={0.16} isAnimationActive />
-              </AreaChart>
-            </ResponsiveContainer>
-          </ChartCard>
-
-          <div className="md:col-span-2 xl:col-span-3">
-            <ChartCard title="7. Sunshine (hrs)" subtitle="Observed Hourly & Cumulative Bright Sunshine Duration">
-              <ResponsiveContainer width="100%" height="100%">
-                <BarChart data={animatedSeries}>
-                  <CartesianGrid strokeDasharray="3 3" stroke={CHART.grid} />
-                  <XAxis dataKey="label" tick={{ fill: CHART.axis, fontSize: 10 }} />
-                  <YAxis tick={{ fill: CHART.axis, fontSize: 10 }} />
-                  <Tooltip contentStyle={tooltipStyle} />
-                  <Bar dataKey="cum_sunshine_hrs" name="Cumulative Sunshine (hrs)" fill={CHART.sunshineSoft} radius={[3, 3, 0, 0]} isAnimationActive />
-                  <Bar dataKey="sunshine_hrs" name="Hourly Sunshine (hrs)" fill={CHART.sunshine} radius={[3, 3, 0, 0]} isAnimationActive />
-                </BarChart>
-              </ResponsiveContainer>
-            </ChartCard>
+          {/* md and up: full grid, unchanged */}
+          <div className="hidden gap-4 md:grid md:grid-cols-2 xl:grid-cols-3">
+            {CHARTS.map((c, i) => (
+              <div key={c.key} className={i === CHARTS.length - 1 ? "md:col-span-2 xl:col-span-3" : undefined}>
+                <ChartCard title={c.title} subtitle={c.subtitle}>
+                  {c.render()}
+                </ChartCard>
+              </div>
+            ))}
           </div>
         </section>
 

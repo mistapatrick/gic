@@ -8,8 +8,9 @@ import {
 } from "./scenario-logic";
 
 /**
- * Generates one domain-agnostic scenario set (three branches: do_nothing,
- * act_a, act_b) via the shared AI_FALLBACK_CHAIN (src/lib/ai-models.ts).
+ * Generates one domain-agnostic scenario set (four branches, spanning a
+ * conservative-to-bullish risk-posture spectrum — see scenario-logic.ts's
+ * SCENARIO_BRANCHES) via the shared AI_FALLBACK_CHAIN (src/lib/ai-models.ts).
  *
  * Deliberately thin — mirrors how the three existing route handlers
  * (src/app/api/{chat,ingest,production-conditions-brief}/route.ts) each

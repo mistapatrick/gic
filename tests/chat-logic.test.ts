@@ -93,6 +93,10 @@ describe("buildChatSystemPrompt (grounding & prompt-injection resistance)", () =
         min_temp_c: 23.9,
         total_sunshine_hrs: 6.3,
         sunshine_data_available: true,
+        temp_data_available: true,
+        humidity_data_available: true,
+        precip_data_available: true,
+        wind_data_available: true,
         hourly: [],
         risk_flags: [],
       },
@@ -128,9 +132,11 @@ describe("buildChatSystemPrompt (grounding & prompt-injection resistance)", () =
     expect(prompt).not.toMatch(/sk-|AIza/); // common API-key prefixes
   });
 
-  it("instructs the model that a null total_sunshine_hrs means unavailable, not zero (regression: 2026-12-02 production incident — the AI reported a missing-data gap as a confident 'zero sunlight hours' fact)", () => {
+  it("instructs the model that a null telemetry field means unavailable, not zero (regression: 2026-12-02 production incident — the AI reported a missing-data gap as a confident 'zero sunlight hours' fact; generalized 2026-12-04 to every field after the user confirmed the concern spans the whole weather telemetry pipeline)", () => {
     const prompt = buildChatSystemPrompt(report);
-    expect(prompt.toLowerCase()).toContain("null total_sunshine_hrs");
+    expect(prompt.toLowerCase()).toContain("total_sunshine_hrs");
+    expect(prompt.toLowerCase()).toContain("total_precip_mm");
+    expect(prompt.toLowerCase()).toContain("avg_temp_c");
     expect(prompt.toLowerCase()).toContain("unavailable");
   });
 
@@ -142,5 +148,28 @@ describe("buildChatSystemPrompt (grounding & prompt-injection resistance)", () =
     const prompt = buildChatSystemPrompt(noSunData);
     const grounding = JSON.parse(prompt.split("OBSERVED_TELEMETRY (JSON, authoritative — the only source of truth):\n")[1]!);
     expect(grounding.cluster_metrics[0].total_sunshine_hrs).toBeNull();
+  });
+
+  // ADDED 2026-12-04: extends the sunshine-only regression test above to
+  // every other telemetry field, after the user confirmed the "AI synthesis
+  // acting funny" concern spans the whole weather telemetry pipeline across
+  // all 29 clusters, not just sunshine in the South-East.
+  it.each([
+    { key: "total_precip_mm", flag: "precip_data_available" } as const,
+    { key: "avg_humidity_pct", flag: "humidity_data_available" } as const,
+    { key: "avg_wind_kmh", flag: "wind_data_available" } as const,
+    { key: "avg_temp_c", flag: "temp_data_available" } as const,
+    { key: "max_temp_c", flag: "temp_data_available" } as const,
+    { key: "min_temp_c", flag: "temp_data_available" } as const,
+  ])("embeds a null (not a fabricated 0) for $key when $flag is false", ({ key, flag }) => {
+    const noData: DailyObservedReport = {
+      ...report,
+      cluster_metrics: [{ ...report.cluster_metrics[0]!, [flag]: false }],
+    };
+    const prompt = buildChatSystemPrompt(noData);
+    const grounding = JSON.parse(
+      prompt.split("OBSERVED_TELEMETRY (JSON, authoritative — the only source of truth):\n")[1]!
+    );
+    expect(grounding.cluster_metrics[0][key]).toBeNull();
   });
 });

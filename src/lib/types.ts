@@ -65,6 +65,18 @@ export interface ClusterMetrics {
   // confident fact, that turned out to be a missing-data gap, not an
   // observation).
   sunshine_data_available: boolean;
+  // ADDED 2026-12-04: same pattern as sunshine_data_available, extended to
+  // every other telemetry field, after the user confirmed the "AI synthesis
+  // acting funny" complaint was about the whole weather telemetry pipeline
+  // across all 29 clusters — not just sunshine in the South-East. Each flag
+  // is true only when at least one elapsed hour today actually returned a
+  // non-null reading for that field from Open-Meteo; when false, the
+  // corresponding total_/avg_/max_/min_ value(s) are defaulted 0s, not real
+  // measurements. See parseIngestionResults() in ingest-logic.ts.
+  temp_data_available: boolean;
+  humidity_data_available: boolean;
+  precip_data_available: boolean;
+  wind_data_available: boolean;
   hourly: HourlyPoint[];
   risk_flags: RiskFlag[];
 }

@@ -33,8 +33,8 @@ function validBranchSet(): { branches: ScenarioBranch[] } {
 }
 
 describe("SCENARIO_BRANCHES / AGRICULTURE_TYPES / CONFIDENCE_LABELS", () => {
-  it("names exactly the three branches the synopsis and migration 0008 specify", () => {
-    expect(SCENARIO_BRANCHES).toEqual(["do_nothing", "act_a", "act_b"]);
+  it("names exactly the four risk-posture tiers migration 0013 specifies, ordered cautious-to-bullish", () => {
+    expect(SCENARIO_BRANCHES).toEqual(["conservative", "cautious", "constructive", "bullish"]);
   });
 
   it("names Nigeria's three agricultural sub-sectors", () => {
@@ -71,17 +71,22 @@ describe("buildScenarioPrompt", () => {
     expect(prompt.toLowerCase()).toContain("never invent");
   });
 
-  it("instructs exactly three branches by name", () => {
+  it("instructs exactly four branches by name, spanning one spectrum", () => {
     const prompt = buildScenarioPrompt(baseInput);
-    expect(prompt).toContain("do_nothing");
-    expect(prompt).toContain("act_a");
-    expect(prompt).toContain("act_b");
+    expect(prompt).toContain("conservative");
+    expect(prompt).toContain("cautious");
+    expect(prompt).toContain("constructive");
+    expect(prompt).toContain("bullish");
+    expect(prompt.toLowerCase()).toContain("spectrum");
   });
 
-  it("omits season/weather sections entirely when not given", () => {
+  it("omits season/weather/price/production/web-research sections entirely when not given", () => {
     const prompt = buildScenarioPrompt(baseInput);
     expect(prompt).not.toContain("Current date and season");
     expect(prompt).not.toContain("Recent weather telemetry");
+    expect(prompt).not.toContain("Recent commodity pricing");
+    expect(prompt).not.toContain("Recent production conditions");
+    expect(prompt).not.toContain("web findings");
   });
 
   it("embeds seasonal and weather context when given, and instructs weighing them", () => {
@@ -97,6 +102,65 @@ describe("buildScenarioPrompt", () => {
     expect(prompt.toLowerCase()).toContain("weigh today's date, the season");
   });
 
+  // ADDED 2026-12-04: the weather+price+production fusion task (point 4 of
+  // the user's request — "weather (current & historical) pricing (current
+  // & historical) Production (current & historical)"). commodity_prices'
+  // own route supplies productionContext (its own telemetry is already the
+  // price signal); production_conditions' own route supplies priceContext
+  // (its own telemetry is already the production signal) — either way the
+  // *other* domain's recent history should reach the prompt as supporting
+  // context.
+  it("embeds price context when given, labeled distinctly from the domain's own telemetry", () => {
+    const prompt = buildScenarioPrompt({
+      ...baseInput,
+      priceContext: "retail price, all regions/sources:\nNBS: NGN 500/kg (2026-01-01)",
+    });
+    expect(prompt).toContain("Recent commodity pricing:");
+    expect(prompt).toContain("NBS: NGN 500/kg (2026-01-01)");
+  });
+
+  it("embeds production context when given, labeled distinctly from the domain's own telemetry", () => {
+    const prompt = buildScenarioPrompt({
+      ...baseInput,
+      domain: "commodity_price_observations",
+      productionContext: "Maize: production 12,000,000 t (2024)",
+    });
+    expect(prompt).toContain("Recent production conditions:");
+    expect(prompt).toContain("Maize: production 12,000,000 t (2024)");
+  });
+
+  it("instructs naming tension when price/production context is present, not just picking supportive evidence", () => {
+    const prompt = buildScenarioPrompt({
+      ...baseInput,
+      priceContext: "retail price, all regions/sources:\nNBS: NGN 500/kg (2026-01-01)",
+      productionContext: "Maize: production 12,000,000 t (2024)",
+    }).toLowerCase();
+    expect(prompt).toContain("weather, pricing, production");
+    expect(prompt).toContain("name that tension explicitly");
+  });
+
+  // ADDED 2026-12-04 (Task #106): the Tavily free-tier web-research step —
+  // the user's confirmed choice over relying on Gemini's built-in (and on
+  // this project's free tier, unavailable) Google Search grounding.
+  it("embeds web-research context when given, without a redundant extra label (the fetcher's own string already carries one)", () => {
+    const prompt = buildScenarioPrompt({
+      ...baseInput,
+      webResearchContext:
+        "Recent web findings for Maize:\n- Nigeria Maize Outlook (https://example.com): Prices stable.",
+    });
+    expect(prompt).toContain("Recent web findings for Maize:");
+    expect(prompt).toContain("Prices stable.");
+  });
+
+  it("instructs treating web findings as supporting color, never overriding the telemetry", () => {
+    const prompt = buildScenarioPrompt({
+      ...baseInput,
+      webResearchContext: "Recent web findings for Maize:\n- Some Article (https://example.com): Content.",
+    }).toLowerCase();
+    expect(prompt).toContain("web findings are supporting color");
+    expect(prompt).toContain("never let a single web article override");
+  });
+
   // ADDED 2026-11-28: a real AFEX extract is a handful of irregularly-dated
   // season-opening/peak/closing price quotes, not a uniform series — this
   // proves the model is told to still produce a scenario from that shape of
@@ -110,7 +174,7 @@ describe("buildScenarioPrompt", () => {
 });
 
 describe("ScenarioSetSchema", () => {
-  it("accepts a well-formed set of exactly three branches", () => {
+  it("accepts a well-formed set of exactly four branches", () => {
     const result = ScenarioSetSchema.safeParse(validBranchSet());
     expect(result.success).toBe(true);
   });
@@ -126,13 +190,13 @@ describe("ScenarioSetSchema", () => {
     expect(ScenarioSetSchema.safeParse(set).success).toBe(true);
   });
 
-  it("rejects a set with only two branches", () => {
+  it("rejects a set with only three branches", () => {
     const set = validBranchSet();
     set.branches.pop();
     expect(ScenarioSetSchema.safeParse(set).success).toBe(false);
   });
 
-  it("rejects a set with four branches", () => {
+  it("rejects a set with five branches", () => {
     const set = validBranchSet();
     set.branches.push({ ...set.branches[0] });
     expect(ScenarioSetSchema.safeParse(set).success).toBe(false);
@@ -141,7 +205,7 @@ describe("ScenarioSetSchema", () => {
   it("rejects an invalid branch id", () => {
     const set = validBranchSet();
     // @ts-expect-error -- deliberately invalid for this test
-    set.branches[0].branch = "act_c";
+    set.branches[0].branch = "ultra_bullish";
     expect(ScenarioSetSchema.safeParse(set).success).toBe(false);
   });
 

@@ -40,17 +40,35 @@ export function summarizeNationalWeather(
   }
 
   let totalPrecip = 0;
+  let precipDayCount = 0;
   let sumTemp = 0;
+  let tempDayCount = 0;
   let sumHumidity = 0;
+  let humidityDayCount = 0;
   let clusterDayCount = 0;
 
   for (const report of reports) {
     const clusters = (report.cluster_metrics ?? []) as ClusterMetrics[];
     for (const c of clusters) {
-      totalPrecip += c.total_precip_mm;
-      sumTemp += c.avg_temp_c;
-      sumHumidity += c.avg_humidity_pct;
       clusterDayCount += 1;
+      // ADDED 2026-12-04: each accumulator is gated on its own
+      // *_data_available flag, so a cluster-day with a missing reading
+      // (defaulted to 0 internally) doesn't silently drag the national
+      // average toward zero — the same bug class as the sunshine incident,
+      // just for temp/humidity/precip instead. Each metric gets its own
+      // denominator since availability can differ per field per cluster-day.
+      if (c.precip_data_available) {
+        totalPrecip += c.total_precip_mm;
+        precipDayCount += 1;
+      }
+      if (c.temp_data_available) {
+        sumTemp += c.avg_temp_c;
+        tempDayCount += 1;
+      }
+      if (c.humidity_data_available) {
+        sumHumidity += c.avg_humidity_pct;
+        humidityDayCount += 1;
+      }
     }
   }
 
@@ -58,18 +76,31 @@ export function summarizeNationalWeather(
     return `No observed weather telemetry is available for the last ${windowDays} days yet.`;
   }
 
-  const avgTemp = sumTemp / clusterDayCount;
-  const avgHumidity = sumHumidity / clusterDayCount;
-  // Average daily rainfall per cluster, not the raw per-cluster-day total,
-  // so this figure reads the same regardless of how many days/clusters
-  // happened to be covered.
-  const avgDailyPrecipPerCluster = totalPrecip / clusterDayCount;
+  const parts: string[] = [];
+  if (tempDayCount > 0) {
+    parts.push(`average temperature ${(sumTemp / tempDayCount).toFixed(1)}°C`);
+  }
+  if (humidityDayCount > 0) {
+    parts.push(`average relative humidity ${(sumHumidity / humidityDayCount).toFixed(0)}%`);
+  }
+  if (precipDayCount > 0) {
+    // Average daily rainfall per cluster-day with a usable reading, not the
+    // raw total divided by every cluster-day seen, so this figure reads the
+    // same regardless of how many days/clusters happened to be covered or
+    // how many of those had a missing precipitation reading.
+    parts.push(`average rainfall ${(totalPrecip / precipDayCount).toFixed(1)} mm/cluster/day`);
+  }
+
+  if (parts.length === 0) {
+    return (
+      `Observed weather telemetry over the last ${reports.length} day(s) of reporting had no ` +
+      "usable temperature, humidity, or rainfall readings — provider data was unavailable throughout."
+    );
+  }
 
   return (
     "Observed national weather telemetry, averaged across GIC's tracked clusters over the " +
-    `last ${reports.length} day(s) of reporting: average temperature ${avgTemp.toFixed(1)}°C, ` +
-    `average relative humidity ${avgHumidity.toFixed(0)}%, average rainfall ` +
-    `${avgDailyPrecipPerCluster.toFixed(1)} mm/cluster/day.`
+    `last ${reports.length} day(s) of reporting: ${parts.join(", ")}.`
   );
 }
 

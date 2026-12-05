@@ -21,10 +21,18 @@ import { z } from "zod";
  * scenario yet — that is Step 2, not started as of this file).
  */
 
-/** The three outcome branches every generated scenario set always has — see
- * migration 0008's comment on scenario_predictions.branch for why exactly
- * these three and not a looser "3-4 outcomes" count. */
-export const SCENARIO_BRANCHES = ["do_nothing", "act_a", "act_b"] as const;
+/**
+ * CHANGED 2026-12-04 (migration 0013): the original 3 action-branches
+ * (do_nothing/act_a/act_b, set in migration 0008) are replaced with a 4-tier
+ * risk-posture spectrum, per the user's explicit request to "introduce a
+ * fourth scenario" spanning "conservative/bearish/precautionary to
+ * optimistic/bullish/cavalier." This is one ordered spectrum, not four
+ * unrelated options: conservative is the most cautious/defensive read of the
+ * data a scenario set can honestly support, bullish is the most
+ * opportunity-forward/assertive read, and cautious/constructive are the two
+ * intermediate steps between them.
+ */
+export const SCENARIO_BRANCHES = ["conservative", "cautious", "constructive", "bullish"] as const;
 export type ScenarioBranchId = (typeof SCENARIO_BRANCHES)[number];
 
 /** Nigeria's three agricultural sub-sectors GIC covers (see the synopsis's
@@ -40,16 +48,21 @@ const ScenarioBranchSchema = z.object({
   branch: z
     .enum(SCENARIO_BRANCHES)
     .describe(
-      "Which of the three fixed outcome branches this is: 'do_nothing' (the baseline if no " +
-        "action is taken), 'act_a' (one concrete business action), or 'act_b' (a different, " +
-        "genuinely distinct business action — not a minor variation of act_a)."
+      "Which of the four fixed risk-posture tiers this is, ordered from most cautious to most " +
+        "opportunity-forward on a single spectrum — never four unrelated options: " +
+        "'conservative' (bearish/precautionary — the most defensive, risk-averse read of the " +
+        "data this scenario set can honestly support), 'cautious' (moderately bearish — " +
+        "risk-aware, open only to limited/hedged action), 'constructive' (moderately bullish — " +
+        "opportunity-seeking while still naming real risk), or 'bullish' (optimistic/cavalier — " +
+        "the most opportunity-forward, assertive read the data can honestly support)."
     ),
   narrative: z
     .string()
     .describe(
-      "2-3 sentences: what this branch means in business terms for an investor or business " +
-        "owner, grounded only in the data given below — never invent a figure or trend the " +
-        "data doesn't support."
+      "2-4 sentences: what this risk posture implies in business terms for an investor or " +
+        "business owner — including what action, if any, it would make sense to take at this " +
+        "point on the spectrum — grounded only in the data given below; never invent a figure " +
+        "or trend the data doesn't support."
     ),
   predicted_range_low: z
     .number()
@@ -79,8 +92,12 @@ const ScenarioBranchSchema = z.object({
 export const ScenarioSetSchema = z.object({
   branches: z
     .array(ScenarioBranchSchema)
-    .length(3)
-    .describe("Exactly three branches, one each for do_nothing, act_a, and act_b, in that order."),
+    .length(4)
+    .describe(
+      "Exactly four branches, one each for conservative, cautious, constructive, and bullish, " +
+        "in that order — spanning a single conservative-to-bullish risk-posture spectrum, not " +
+        "four unrelated options."
+    ),
 });
 
 export type ScenarioSet = z.infer<typeof ScenarioSetSchema>;
@@ -124,6 +141,33 @@ export interface ScenarioGenerationInput {
    * needs) a weather grounding, so this is additive rather than
    * required. */
   weatherContext?: string;
+  /** Optional recent commodity-price summary — e.g.
+   * commodity-prices/price-context.ts's fetchRecentCommodityPriceContext()
+   * — added 2026-12-04 per the user's explicit request that scenario
+   * generation be grounded in "pricing (current & historical)" regardless
+   * of which domain's own data triggered the scenario. Optional for the
+   * same reason as seasonalContext/weatherContext: commodity_prices' OWN
+   * scenario route already has its own price telemetry as
+   * compactTelemetry and has no need to pass this a second time. */
+  priceContext?: string;
+  /** Optional recent production-conditions summary — e.g.
+   * production-conditions/production-context.ts's
+   * fetchRecentProductionContext() — added 2026-12-04, same reasoning as
+   * priceContext above but for "Production (current & historical)".
+   * Omitted by production_conditions' OWN scenario route for the same
+   * reason commodity_prices omits priceContext. */
+  productionContext?: string;
+  /** Optional recent web-research findings — e.g.
+   * web-research-context.ts's fetchWebResearchContext() — added
+   * 2026-12-04 per the user's explicit request for "Information from the
+   * web such as chamber of commerce, business and agriculture sites".
+   * Unlike the other optional context fields, this one is domain-agnostic
+   * and every caller can supply it (there's no domain whose own
+   * compactTelemetry already IS web research) — still optional because
+   * fetchWebResearchContext() itself returns undefined when
+   * TAVILY_API_KEY isn't configured, so scenario generation degrades
+   * gracefully rather than requiring the key. */
+  webResearchContext?: string;
 }
 
 export function buildScenarioPrompt(input: ScenarioGenerationInput): string {
@@ -132,6 +176,11 @@ export function buildScenarioPrompt(input: ScenarioGenerationInput): string {
   const contextSections = [
     input.seasonalContext ? `Current date and season:\n${input.seasonalContext}` : null,
     input.weatherContext ? `Recent weather telemetry:\n${input.weatherContext}` : null,
+    input.priceContext ? `Recent commodity pricing:\n${input.priceContext}` : null,
+    input.productionContext
+      ? `Recent production conditions:\n${input.productionContext}`
+      : null,
+    input.webResearchContext ? `${input.webResearchContext}` : null,
   ]
     .filter((section): section is string => section !== null)
     .join("\n\n");
@@ -144,16 +193,25 @@ export function buildScenarioPrompt(input: ScenarioGenerationInput): string {
     `${input.region}, Nigeria:\n\n` +
     `${input.compactTelemetry}\n\n` +
     (contextSections ? `${contextSections}\n\n` : "") +
-    "Generate exactly three business-outcome scenario branches — do_nothing, act_a, and act_b " +
-    "— each framed as what it would mean for someone deciding whether and how to act on this " +
-    "commodity. Each branch needs its own predicted range (or null if not sensible), confidence " +
-    "label, and force-majeure caveat." +
+    "Generate exactly four business-outcome scenario branches — conservative, cautious, " +
+    "constructive, and bullish — spanning a single spectrum from the most cautious, " +
+    "risk-averse, precautionary read of this data through to the most optimistic, " +
+    "opportunity-forward, cavalier read it can honestly support. Each branch is framed as what " +
+    "that point on the spectrum would mean for someone deciding whether and how to act on this " +
+    "commodity, not as an unrelated alternative. Each branch needs its own predicted range (or " +
+    "null if not sensible), confidence label, and force-majeure caveat." +
     (contextSections
-      ? " Weigh today's date, the season, and any weather telemetry above when assessing " +
-        "near-term feasibility — if the commodity is currently off-season for rainfed " +
-        "cultivation, say so plainly and scope near-term branches to what's realistically " +
-        "achievable (e.g. irrigation-dependent activity only) rather than reasoning as if " +
-        "full-season cultivation were underway.\n\n"
+      ? " Weigh today's date, the season, and any weather, pricing, production, or web-research " +
+        "context above when assessing near-term feasibility — if the commodity is currently " +
+        "off-season for rainfed cultivation, say so plainly and scope near-term branches to " +
+        "what's realistically achievable (e.g. irrigation-dependent activity only) rather than " +
+        "reasoning as if full-season cultivation were underway. Where weather, pricing, " +
+        "production, and web findings point in different directions (e.g. favorable weather " +
+        "alongside weakening prices, or rising production alongside tightening supply signals " +
+        "elsewhere), name that tension explicitly rather than picking only the evidence that " +
+        "supports one branch. Web findings are supporting color, not a primary source — weigh " +
+        "them below the telemetry above, and never let a single web article override what the " +
+        "actual weather/price/production data shows.\n\n"
       : "\n\n") +
     `This scenario resolves against ${input.resolutionHorizonDescription}. Never invent a ` +
     "figure, year, or trend the data above doesn't support — ground every branch in what's " +

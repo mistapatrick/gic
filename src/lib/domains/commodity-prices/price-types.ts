@@ -238,6 +238,84 @@ const MAX_PERIODS_PER_SOURCE = 60;
  * repeating into an AI prompt for every period). */
 const MAX_SOURCE_NOTE_CHARS = 160;
 
+/**
+ * Task #109 (added 2026-12-04): the user's original complaint was that the
+ * commodity-prices listing "appears disjointed and confusing" — because
+ * reconcileCommodityPrices() groups by (commodity, priceType, unit,
+ * currency, region), a single commodity with, say, an AFEX exchange-spot
+ * quote AND an NBS/World Bank RTFP retail quote shows up as two entirely
+ * separate rows with no visual link between them. The fix isn't to invent
+ * cross-unit/cross-priceType price conversion (an exchange-spot futures
+ * price and a retail market price measure structurally different things —
+ * averaging or converting between them would misrepresent one as the
+ * other); it's to group those rows back together under one commodity card
+ * and let the user pick which source/price-type combination ("variant") is
+ * shown, which is exactly what the user asked for: "does the user select
+ * either to view AFEX commodity prices, World Bank, FEWs and other
+ * organisation commodity prices."
+ */
+export interface CommodityPriceCardData {
+  commodity: string;
+  /** Every reconciled group for this commodity, sorted so the most broadly
+   * useful one (retail, National region) comes first — that's the default
+   * shown before the user picks a variant. */
+  variants: ReconciledCommodityPrice[];
+}
+
+/** Lower sorts first. Retail is the figure most people mean by "the price of
+ * X" and is shown by default; exchange_spot (AFEX) is a futures/traded-
+ * contract price and is the most specialized, so it sorts last. */
+const PRICE_TYPE_PRIORITY: Record<PriceType, number> = {
+  retail: 0,
+  wholesale: 1,
+  farmgate: 2,
+  exchange_spot: 3,
+};
+
+function variantSortKey(v: ReconciledCommodityPrice): number {
+  const regionBonus = v.region === "National" ? 0 : 1;
+  return PRICE_TYPE_PRIORITY[v.priceType] * 10 + regionBonus;
+}
+
+/**
+ * Regroups reconcileCommodityPrices()'s flat, one-row-per-group output into
+ * one card per commodity, each holding every variant (price type + region
+ * combination) that commodity has data for, sorted so the most broadly
+ * useful variant is first. Pure and order-independent of its input.
+ */
+export function groupReconciledByCommodity(
+  reconciled: ReconciledCommodityPrice[]
+): CommodityPriceCardData[] {
+  const byCommodity = new Map<string, ReconciledCommodityPrice[]>();
+  for (const r of reconciled) {
+    const list = byCommodity.get(r.commodity) ?? [];
+    list.push(r);
+    byCommodity.set(r.commodity, list);
+  }
+
+  const cards: CommodityPriceCardData[] = [];
+  for (const [commodity, variants] of byCommodity) {
+    const sorted = [...variants].sort((a, b) => variantSortKey(a) - variantSortKey(b));
+    cards.push({ commodity, variants: sorted });
+  }
+
+  return cards.sort((a, b) => a.commodity.localeCompare(b.commodity));
+}
+
+/**
+ * Short, human-readable label for one variant's selector tab/button —
+ * "Retail", "Exchange spot", or, when a variant isn't the default National
+ * region, "Retail · Lagos" so two same-priceType variants for different
+ * regions are still distinguishable.
+ */
+export function describeVariant(v: ReconciledCommodityPrice): string {
+  const typeLabel =
+    v.priceType === "exchange_spot"
+      ? "Exchange spot"
+      : v.priceType.charAt(0).toUpperCase() + v.priceType.slice(1);
+  return v.region === "National" ? typeLabel : `${typeLabel} · ${v.region}`;
+}
+
 export function buildCompactPriceTelemetry(observations: NormalizedPriceObservation[]): string {
   const bySource = new Map<string, NormalizedPriceObservation[]>();
   for (const obs of observations) {

@@ -4,8 +4,26 @@ import {
   priceTypeForSource,
   normalizeManualCommodityEntry,
   buildCompactPriceTelemetry,
+  groupReconciledByCommodity,
+  describeVariant,
   type NormalizedPriceObservation,
+  type ReconciledCommodityPrice,
 } from "@/lib/domains/commodity-prices/price-types";
+
+function reconciled(
+  partial: Partial<ReconciledCommodityPrice> & { commodity: string }
+): ReconciledCommodityPrice {
+  return {
+    priceType: "retail",
+    unit: "NGN per kg",
+    currency: "NGN",
+    region: "National",
+    periodDate: "2026-01-01",
+    observations: [],
+    average: null,
+    ...partial,
+  };
+}
 
 function obs(partial: Partial<NormalizedPriceObservation> & { commodity: string }): NormalizedPriceObservation {
   return {
@@ -227,5 +245,77 @@ describe("buildCompactPriceTelemetry", () => {
 
   it("returns an empty string for no observations", () => {
     expect(buildCompactPriceTelemetry([])).toBe("");
+  });
+});
+
+// Task #109 (added 2026-12-04): redesigning the commodity-prices listing
+// from one row per reconciled group into one card per commodity with a
+// source/variant selector.
+describe("groupReconciledByCommodity", () => {
+  it("groups multiple reconciled variants of the same commodity under one card", () => {
+    const cards = groupReconciledByCommodity([
+      reconciled({ commodity: "Maize", priceType: "retail" }),
+      reconciled({ commodity: "Maize", priceType: "exchange_spot" }),
+      reconciled({ commodity: "Rice", priceType: "retail" }),
+    ]);
+    expect(cards).toHaveLength(2);
+    const maizeCard = cards.find((c) => c.commodity === "Maize")!;
+    expect(maizeCard.variants).toHaveLength(2);
+  });
+
+  it("orders variants with retail (National) first, exchange_spot last", () => {
+    const cards = groupReconciledByCommodity([
+      reconciled({ commodity: "Maize", priceType: "exchange_spot", region: "National average" }),
+      reconciled({ commodity: "Maize", priceType: "farmgate" }),
+      reconciled({ commodity: "Maize", priceType: "retail" }),
+    ]);
+    const [maizeCard] = cards;
+    expect(maizeCard.variants.map((v) => v.priceType)).toEqual([
+      "retail",
+      "farmgate",
+      "exchange_spot",
+    ]);
+  });
+
+  it("prefers a National-region variant over a same-priceType non-National one", () => {
+    const cards = groupReconciledByCommodity([
+      reconciled({ commodity: "Yams", priceType: "retail", region: "Lagos" }),
+      reconciled({ commodity: "Yams", priceType: "retail", region: "National" }),
+    ]);
+    expect(cards[0].variants[0].region).toBe("National");
+  });
+
+  it("returns cards sorted by commodity name", () => {
+    const cards = groupReconciledByCommodity([
+      reconciled({ commodity: "Yams" }),
+      reconciled({ commodity: "Cowpeas" }),
+    ]);
+    expect(cards.map((c) => c.commodity)).toEqual(["Cowpeas", "Yams"]);
+  });
+
+  it("returns an empty array for no reconciled groups", () => {
+    expect(groupReconciledByCommodity([])).toEqual([]);
+  });
+});
+
+describe("describeVariant", () => {
+  it("labels a National retail variant as just 'Retail'", () => {
+    expect(describeVariant(reconciled({ commodity: "Maize", priceType: "retail", region: "National" }))).toBe(
+      "Retail"
+    );
+  });
+
+  it("labels exchange_spot as 'Exchange spot'", () => {
+    expect(
+      describeVariant(
+        reconciled({ commodity: "Maize", priceType: "exchange_spot", region: "National average" })
+      )
+    ).toBe("Exchange spot · National average");
+  });
+
+  it("appends a non-National region", () => {
+    expect(
+      describeVariant(reconciled({ commodity: "Yams", priceType: "wholesale", region: "Lagos" }))
+    ).toBe("Wholesale · Lagos");
   });
 });

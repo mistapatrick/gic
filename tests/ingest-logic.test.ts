@@ -283,6 +283,10 @@ describe("computeRiskFlags (deterministic agronomic flags)", () => {
     avg_humidity_pct: 65,
     total_sunshine_hrs: 7,
     sunshine_data_available: true,
+    temp_data_available: true,
+    humidity_data_available: true,
+    precip_data_available: true,
+    wind_data_available: true,
     max_temp_c: 33,
     avg_wind_kmh: 10,
   };
@@ -342,6 +346,44 @@ describe("computeRiskFlags (deterministic agronomic flags)", () => {
     expect(flags.find((f) => f.code === "drying_risk")).toBeUndefined();
   });
 
+  it("flags humidity data as unavailable, and does NOT fabricate a drying-risk alert, when no humidity reading was obtained", () => {
+    const flags = computeRiskFlags({
+      ...calm,
+      avg_humidity_pct: 0,
+      total_sunshine_hrs: 2,
+      humidity_data_available: false,
+    });
+    expect(flags).toEqual([
+      expect.objectContaining({ code: "humidity_data_unavailable", severity: "info" }),
+    ]);
+    expect(flags.find((f) => f.code === "drying_risk")).toBeUndefined();
+  });
+
+  it("flags precipitation data as unavailable, and does NOT report a fabricated dry or heavy-rain day, when no precipitation reading was obtained", () => {
+    const flags = computeRiskFlags({ ...calm, total_precip_mm: 0, precip_data_available: false });
+    expect(flags).toEqual([
+      expect.objectContaining({ code: "precip_data_unavailable", severity: "info" }),
+    ]);
+    expect(flags.find((f) => f.code === "no_rainfall")).toBeUndefined();
+    expect(flags.find((f) => f.code === "heavy_rainfall")).toBeUndefined();
+  });
+
+  it("flags temperature data as unavailable, and does NOT silently read a missing reading as 'no heat risk', when no temperature reading was obtained", () => {
+    const flags = computeRiskFlags({ ...calm, max_temp_c: 0, temp_data_available: false });
+    expect(flags).toEqual([
+      expect.objectContaining({ code: "temp_data_unavailable", severity: "info" }),
+    ]);
+    expect(flags.find((f) => f.code === "heat_stress")).toBeUndefined();
+  });
+
+  it("flags wind data as unavailable, and does NOT silently read a missing reading as 'calm', when no wind reading was obtained", () => {
+    const flags = computeRiskFlags({ ...calm, avg_wind_kmh: 0, wind_data_available: false });
+    expect(flags).toEqual([
+      expect.objectContaining({ code: "wind_data_unavailable", severity: "info" }),
+    ]);
+    expect(flags.find((f) => f.code === "high_wind")).toBeUndefined();
+  });
+
   it("flags severe heat at alert severity at/above 42C", () => {
     const flags = computeRiskFlags({ ...calm, max_temp_c: 43 });
     expect(flags).toEqual([expect.objectContaining({ code: "heat_stress", severity: "alert" })]);
@@ -368,6 +410,10 @@ describe("computeRiskFlags (deterministic agronomic flags)", () => {
       avg_humidity_pct: 65,
       total_sunshine_hrs: 7,
       sunshine_data_available: true,
+      temp_data_available: true,
+      humidity_data_available: true,
+      precip_data_available: true,
+      wind_data_available: true,
       max_temp_c: 43,
       avg_wind_kmh: 50,
     });
@@ -392,6 +438,10 @@ describe("parseIngestionResults attaches risk_flags to every cluster", () => {
         avg_humidity_pct: clusterMetrics[0]!.avg_humidity_pct,
         total_sunshine_hrs: clusterMetrics[0]!.total_sunshine_hrs,
         sunshine_data_available: clusterMetrics[0]!.sunshine_data_available,
+        temp_data_available: clusterMetrics[0]!.temp_data_available,
+        humidity_data_available: clusterMetrics[0]!.humidity_data_available,
+        precip_data_available: clusterMetrics[0]!.precip_data_available,
+        wind_data_available: clusterMetrics[0]!.wind_data_available,
         max_temp_c: clusterMetrics[0]!.max_temp_c,
         avg_wind_kmh: clusterMetrics[0]!.avg_wind_kmh,
       })
@@ -445,6 +495,46 @@ describe("parseIngestionResults: sunshine_data_available (regression: 2026-12-02
   });
 });
 
+// ADDED 2026-12-04: the same pattern above was sunshine-only; the user
+// confirmed the "AI synthesis acting funny" concern covers the whole weather
+// telemetry pipeline across all 29 clusters, not just sunshine in one zone.
+// temperature_2m/relative_humidity_2m/precipitation/wind_speed_10m are all
+// REQUIRED (non-optional) fields in OpenMeteoLocationSchema, unlike
+// sunshine_duration, so there's no "key entirely absent" case to test for
+// these four — a response missing one of them fails schema validation
+// before parseIngestionResults ever runs.
+describe.each([
+  { field: "temp_data_available", sourceKey: "temperature_2m" } as const,
+  { field: "humidity_data_available", sourceKey: "relative_humidity_2m" } as const,
+  { field: "precip_data_available", sourceKey: "precipitation" } as const,
+  { field: "wind_data_available", sourceKey: "wind_speed_10m" } as const,
+])("parseIngestionResults: $field", ({ field, sourceKey }) => {
+  it("is true when at least one elapsed hour has a real reading", () => {
+    const obsDate = "2026-03-10";
+    const raw = OpenMeteoResponseSchema.parse([loc(makeHourlyBlock(obsDate, 24))]);
+    const { clusterMetrics } = parseIngestionResults(raw, [CLUSTERS[0]!], obsDate, 21);
+    expect(clusterMetrics[0]![field]).toBe(true);
+  });
+
+  it("is false when the field is null for every elapsed hour", () => {
+    const obsDate = "2026-03-10";
+    const block = makeHourlyBlock(obsDate, 24);
+    const allNull = { ...block, [sourceKey]: block.time.map(() => null) };
+    const raw = OpenMeteoResponseSchema.parse([{ hourly: allNull }]);
+    const { clusterMetrics } = parseIngestionResults(raw, [CLUSTERS[0]!], obsDate, 23);
+    expect(clusterMetrics[0]![field]).toBe(false);
+  });
+
+  it("stays true even if one hour out of the day is null (a normal partial gap, not a wholesale outage)", () => {
+    const obsDate = "2026-03-10";
+    const block = makeHourlyBlock(obsDate, 24);
+    (block[sourceKey] as unknown as (number | null)[])[12] = null;
+    const raw = OpenMeteoResponseSchema.parse([{ hourly: block }]);
+    const { clusterMetrics } = parseIngestionResults(raw, [CLUSTERS[0]!], obsDate, 23);
+    expect(clusterMetrics[0]![field]).toBe(true);
+  });
+});
+
 describe("buildCompactTelemetry / buildAiPrompt", () => {
   it("builds a prompt that explicitly forbids speculation and is grounded in the telemetry JSON", () => {
     const obsDate = "2026-03-10";
@@ -476,12 +566,20 @@ describe("buildCompactTelemetry / buildAiPrompt", () => {
         min_temp_c: 25,
         total_sunshine_hrs: 7,
         sunshine_data_available: true,
+        temp_data_available: true,
+        humidity_data_available: true,
+        precip_data_available: true,
+        wind_data_available: true,
         hourly: [],
         risk_flags: computeRiskFlags({
           total_precip_mm: 60,
           avg_humidity_pct: 65,
           total_sunshine_hrs: 7,
           sunshine_data_available: true,
+          temp_data_available: true,
+          humidity_data_available: true,
+          precip_data_available: true,
+          wind_data_available: true,
           max_temp_c: 33,
           avg_wind_kmh: 10,
         }),
@@ -519,10 +617,53 @@ describe("buildCompactTelemetry / buildAiPrompt", () => {
         min_temp_c: 24,
         total_sunshine_hrs: 0,
         sunshine_data_available: false,
+        temp_data_available: true,
+        humidity_data_available: true,
+        precip_data_available: true,
+        wind_data_available: true,
         hourly: [],
         risk_flags: [],
       },
     ]);
     expect(compact[0]!.sunHrs).toBeNull();
+  });
+
+  // ADDED 2026-12-04: extends the sunHrs-null test above to every other
+  // telemetry field, the same way the ingestion-level fix was extended.
+  it.each([
+    { field: "rainMm", flag: "precip_data_available" } as const,
+    { field: "rhPct", flag: "humidity_data_available" } as const,
+    { field: "windKmh", flag: "wind_data_available" } as const,
+    { field: "avgC", flag: "temp_data_available" } as const,
+    { field: "maxC", flag: "temp_data_available" } as const,
+    { field: "minC", flag: "temp_data_available" } as const,
+  ])("renders $field as null, not a fabricated 0, when $flag is false", ({ field, flag }) => {
+    const compact = buildCompactTelemetry([
+      {
+        cluster_id: 1,
+        slug: "x",
+        state_label: "X",
+        cluster_name: "X",
+        geo_zone: "South-East",
+        latitude: 0,
+        longitude: 0,
+        total_precip_mm: 0,
+        avg_humidity_pct: 0,
+        avg_wind_kmh: 0,
+        avg_temp_c: 0,
+        max_temp_c: 0,
+        min_temp_c: 0,
+        total_sunshine_hrs: 5,
+        sunshine_data_available: true,
+        temp_data_available: true,
+        humidity_data_available: true,
+        precip_data_available: true,
+        wind_data_available: true,
+        [flag]: false,
+        hourly: [],
+        risk_flags: [],
+      },
+    ]);
+    expect(compact[0]![field]).toBeNull();
   });
 });

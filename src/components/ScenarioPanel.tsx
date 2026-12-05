@@ -1,31 +1,28 @@
 "use client";
 
+import Link from "next/link";
 import { Lightbulb } from "lucide-react";
-import type { ScenarioBranch, ScenarioSet } from "@/lib/scenarios/scenario-logic";
+import type { ScenarioSet } from "@/lib/scenarios/scenario-logic";
+import { ScenarioBranchCard } from "./ScenarioBranchCard";
 
 /**
  * Shared rendering for one generated scenario set (Sub-phase 6 Step 2) —
  * used by both ProductionConditionsCard.tsx and CommodityPricesCard.tsx so
- * the three-branch (do_nothing / act_a / act_b) layout, confidence badge,
- * and force-majeure caveat styling stay identical across both pilot
- * domains rather than drifting apart as two near-duplicate copies.
+ * the four-tier (conservative / cautious / constructive / bullish)
+ * risk-posture spectrum layout, confidence badge, and force-majeure caveat
+ * styling stay identical across both pilot domains rather than drifting
+ * apart as two near-duplicate copies.
  *
  * Purely presentational — owns no fetch logic or state; the calling card
  * manages its own `loading`/`scenario`/`error` state per commodity and
  * passes the current one down here.
+ *
+ * CHANGED 2026-12-04 (Task #107): the per-branch card markup and its style
+ * maps (BRANCH_LABEL/BRANCH_SUBLABEL/BRANCH_ACCENT/CONFIDENCE_STYLE) moved
+ * out to ScenarioBranchCard.tsx/scenario-branch-style.ts, unchanged, so the
+ * new per-crop briefing-card page can render a branch identically to this
+ * inline panel instead of growing a second, drifting copy.
  */
-
-const BRANCH_LABEL: Record<ScenarioBranch["branch"], string> = {
-  do_nothing: "If nothing changes",
-  act_a: "Option A",
-  act_b: "Option B",
-};
-
-const CONFIDENCE_STYLE: Record<ScenarioBranch["confidence_label"], string> = {
-  low: "bg-amber-50 text-amber-700 border-amber-200",
-  moderate: "bg-brand-mint-pale text-brand-teal-dark border-brand-teal/30",
-  high: "bg-emerald-50 text-emerald-700 border-emerald-200",
-};
 
 export interface ScenarioPanelProps {
   commodity: string;
@@ -37,11 +34,25 @@ export interface ScenarioPanelProps {
 export function ScenarioPanel({ commodity, loading, error, scenario }: ScenarioPanelProps) {
   return (
     <section className="mt-4 rounded-xl border border-brand-grey-green bg-brand-mint-pale/40 p-4">
-      <div className="flex items-center gap-2">
-        <Lightbulb className="h-4 w-4 text-brand-teal" aria-hidden="true" />
-        <span className="text-xs font-bold uppercase tracking-wider text-brand-teal">
-          Business scenarios — {commodity}
-        </span>
+      <div className="flex items-center justify-between gap-2">
+        <div className="flex items-center gap-2">
+          <Lightbulb className="h-4 w-4 text-brand-teal" aria-hidden="true" />
+          <span className="text-xs font-bold uppercase tracking-wider text-brand-teal">
+            Business scenarios — {commodity}
+          </span>
+        </div>
+        {/* Task #108, added 2026-12-04: once a scenario exists, point
+            straight at the dated/printable/downloadable briefing page for
+            this commodity rather than leaving this inline preview as the
+            only place to see it. */}
+        {!loading && !error && scenario && (
+          <Link
+            href={`/briefing/${encodeURIComponent(commodity)}`}
+            className="shrink-0 text-[11px] font-semibold text-brand-teal hover:underline"
+          >
+            View full briefing →
+          </Link>
+        )}
       </div>
 
       {loading && (
@@ -53,35 +64,9 @@ export function ScenarioPanel({ commodity, loading, error, scenario }: ScenarioP
       )}
 
       {!loading && !error && scenario && (
-        <div className="mt-3 grid gap-2.5 sm:grid-cols-3">
+        <div className="mt-3 grid gap-2.5 sm:grid-cols-2 lg:grid-cols-4">
           {scenario.branches.map((branch) => (
-            <div
-              key={branch.branch}
-              className="rounded-lg border border-brand-grey-green bg-brand-white p-3"
-            >
-              <div className="flex items-center justify-between gap-2">
-                <span className="text-xs font-semibold text-brand-ink">
-                  {BRANCH_LABEL[branch.branch]}
-                </span>
-                <span
-                  className={`rounded-full border px-2 py-0.5 text-[10px] font-medium ${CONFIDENCE_STYLE[branch.confidence_label]}`}
-                >
-                  {branch.confidence_label} confidence
-                </span>
-              </div>
-              <p className="mt-1.5 text-xs leading-relaxed text-brand-ink-soft">
-                {branch.narrative}
-              </p>
-              {branch.predicted_range_low !== null && branch.predicted_range_high !== null && (
-                <p className="mt-1.5 text-xs font-medium text-brand-teal-dark">
-                  {branch.predicted_range_low.toLocaleString()}–
-                  {branch.predicted_range_high.toLocaleString()} {branch.unit}
-                </p>
-              )}
-              <p className="mt-1.5 text-[11px] italic text-brand-ink-soft">
-                Caveat: {branch.force_majeure_caveat}
-              </p>
-            </div>
+            <ScenarioBranchCard key={branch.branch} branch={branch} />
           ))}
         </div>
       )}

@@ -5,8 +5,9 @@ import { getSupabaseAdminClient } from "@/lib/supabase/admin";
 import { isFeatureEnabled } from "@/lib/feature-flags";
 import { checkRateLimit, getClientKey } from "@/lib/rate-limit";
 import { generateScenario } from "@/lib/scenarios/generate-scenario";
-import type { ScenarioGenerationInput } from "@/lib/scenarios/scenario-logic";
+import type { AgricultureType, ScenarioGenerationInput } from "@/lib/scenarios/scenario-logic";
 import { getProductionConditionsResolutionHorizon } from "@/lib/scenarios/resolution-horizon";
+import { fetchWebResearchContext } from "@/lib/scenarios/web-research-context";
 import {
   buildCompactProductionTelemetry,
   type ProductionBriefRow,
@@ -17,6 +18,7 @@ import {
   getCommoditySeasonCalendarContext,
 } from "@/lib/domains/crop-calendar/season-context";
 import { fetchRecentNationalWeatherContext } from "@/lib/domains/weather/national-weather-context";
+import { fetchRecentCommodityPriceContext } from "@/lib/domains/commodity-prices/price-context";
 
 /**
  * Sub-phase 6 Step 2 pilot route (production_conditions side) — see
@@ -143,17 +145,31 @@ export async function POST(req: NextRequest) {
   // so there's no need to branch on agricultureType here.
   const seasonalContext =
     `${getNigeriaSeasonCalendarNote(now)}\n${getCommoditySeasonCalendarContext(commodity)}`;
-  const weatherContext = await fetchRecentNationalWeatherContext(supabase, now);
+  // ADDED 2026-12-04 per the user's explicit request that scenario
+  // generation also weigh "pricing (current & historical)" — this route's
+  // own compactTelemetry above is already the production signal, so it
+  // needs pricing as supporting context, the same way commodity-prices'
+  // own scenario route now needs productionContext (see that route's
+  // comment).
+  const agricultureType: AgricultureType =
+    getCropCategory(commodity) === "Livestock products" ? "livestock" : "crop";
+  const [weatherContext, priceContext, webResearchContext] = await Promise.all([
+    fetchRecentNationalWeatherContext(supabase, now),
+    fetchRecentCommodityPriceContext(supabase, commodity, now),
+    fetchWebResearchContext(commodity, agricultureType),
+  ]);
 
   const input: ScenarioGenerationInput = {
     domain: "production_conditions",
     commodity,
-    agricultureType: getCropCategory(commodity) === "Livestock products" ? "livestock" : "crop",
+    agricultureType,
     region: "National",
     compactTelemetry,
     resolutionHorizonDescription: horizon.description,
     seasonalContext,
     weatherContext,
+    priceContext,
+    webResearchContext,
   };
 
   let scenario;

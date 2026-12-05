@@ -5,8 +5,9 @@ import { getSupabaseAdminClient } from "@/lib/supabase/admin";
 import { isFeatureEnabled } from "@/lib/feature-flags";
 import { checkRateLimit, getClientKey } from "@/lib/rate-limit";
 import { generateScenario } from "@/lib/scenarios/generate-scenario";
-import type { ScenarioGenerationInput } from "@/lib/scenarios/scenario-logic";
+import type { AgricultureType, ScenarioGenerationInput } from "@/lib/scenarios/scenario-logic";
 import { getCommodityPricesResolutionHorizon } from "@/lib/scenarios/resolution-horizon";
+import { fetchWebResearchContext } from "@/lib/scenarios/web-research-context";
 import {
   buildCompactPriceTelemetry,
   normalizeManualCommodityEntry,
@@ -15,6 +16,12 @@ import {
 } from "@/lib/domains/commodity-prices/price-types";
 import type { CommodityPriceEntryPayload } from "@/lib/domains/commodity-prices/entry-schema";
 import { getCropCategory } from "@/lib/domains/production-conditions/crop-emoji";
+import {
+  getNigeriaSeasonCalendarNote,
+  getCommoditySeasonCalendarContext,
+} from "@/lib/domains/crop-calendar/season-context";
+import { fetchRecentNationalWeatherContext } from "@/lib/domains/weather/national-weather-context";
+import { fetchRecentProductionContext } from "@/lib/domains/production-conditions/production-context";
 
 /**
  * Sub-phase 6 Step 2 pilot route (commodity_prices side) — the second of
@@ -171,15 +178,39 @@ export async function POST(req: NextRequest) {
 
   const compactTelemetry = buildCompactPriceTelemetry(observations);
   const mostRecentAutomated = automated[0]; // already ordered period_date desc
-  const horizon = getCommodityPricesResolutionHorizon(new Date());
+  const now = new Date();
+  const horizon = getCommodityPricesResolutionHorizon(now);
+
+  // ADDED 2026-12-04 per the user's explicit request that scenario
+  // generation be grounded in "weather (current & historical) pricing
+  // (current & historical) Production (current & historical)" regardless
+  // of which domain's own data triggered the scenario — this route's own
+  // compactTelemetry above is already the price signal, so it needs
+  // season/weather/production as supporting context, mirroring exactly
+  // what production-conditions' own scenario route already does with
+  // seasonalContext/weatherContext (see that route's own 2026-11-28
+  // comment) plus the new productionContext fetcher.
+  const seasonalContext =
+    `${getNigeriaSeasonCalendarNote(now)}\n${getCommoditySeasonCalendarContext(commodity)}`;
+  const agricultureType: AgricultureType =
+    getCropCategory(commodity) === "Livestock products" ? "livestock" : "crop";
+  const [weatherContext, productionContext, webResearchContext] = await Promise.all([
+    fetchRecentNationalWeatherContext(supabase, now),
+    fetchRecentProductionContext(supabase, commodity),
+    fetchWebResearchContext(commodity, agricultureType),
+  ]);
 
   const input: ScenarioGenerationInput = {
     domain: "commodity_price_observations",
     commodity,
-    agricultureType: getCropCategory(commodity) === "Livestock products" ? "livestock" : "crop",
+    agricultureType,
     region,
     compactTelemetry,
     resolutionHorizonDescription: horizon.description,
+    seasonalContext,
+    weatherContext,
+    productionContext,
+    webResearchContext,
   };
 
   let scenario;

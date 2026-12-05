@@ -340,6 +340,21 @@ can't take the whole chain down with it. Both keys are required — without
 `GROQ_API_KEY`, the app still runs, but a Gemini outage has nowhere left to
 fall back to.
 
+### Step 2b — (Optional) Obtain a free Tavily API key for web-research grounding
+
+1. Go to [tavily.com](https://tavily.com) → sign up → **API Keys**. Free
+   tier: 1,000 search credits/month, no billing card required.
+2. Save it as `TAVILY_API_KEY`.
+
+This powers the web-research step in the "Business Scenarios" feature
+(`src/lib/scenarios/web-research-context.ts`) — short findings from
+chamber-of-commerce/business/agriculture sites, fed into the AI-generated
+scenarios alongside weather/price/production telemetry. **Unlike every
+other key above, this one is genuinely optional**: it's read directly from
+`process.env`, not through `src/lib/env.server.ts`'s required schema, so
+leaving it unset doesn't break the build or any other route — scenario
+generation simply skips the web-research section of its prompt.
+
 ### Step 3 — Local setup & push to a new GitHub repository
 
 ```bash
@@ -372,10 +387,12 @@ with an `ERESOLVE` error before the build ever starts.
 
 1. **Vercel Dashboard → Add New Project** → import your new `growthly-gic`
    repo (a **new** Vercel project — not the pilot's).
-2. Under **Environment Variables**, add all six app secrets:
+2. Under **Environment Variables**, add all six required app secrets:
    `NEXT_PUBLIC_SUPABASE_URL`, `NEXT_PUBLIC_SUPABASE_ANON_KEY`,
    `SUPABASE_SERVICE_ROLE_KEY`, `GOOGLE_GENERATIVE_AI_API_KEY`,
-   `GROQ_API_KEY`, `CRON_SECRET`.
+   `GROQ_API_KEY`, `CRON_SECRET`. Optionally also add `TAVILY_API_KEY`
+   (Step 2b) to enable web-research grounding in scenario generation — the
+   app runs fine without it.
    **Do not** add `SUPER_ADMIN_EMAIL` / `SUPER_ADMIN_PASSWORD` here — those
    are read only by the one-time local seed script (Step 5), never by the
    deployed app.

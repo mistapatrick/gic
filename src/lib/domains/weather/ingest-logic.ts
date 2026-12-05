@@ -209,22 +209,39 @@ export function parseIngestionResults(
     let tempSum = 0;
     let runMax = -Infinity;
     let runMin = Infinity;
-    // ADDED 2026-12-03: counts elapsed hours where Open-Meteo actually
-    // returned a sunshine_duration value (including a real 0, e.g.
-    // nighttime), as opposed to the key being null/missing entirely. See
-    // the `sunshine_data_available` totals field below for why this is
-    // tracked separately from cumSunHrs itself.
+    // ADDED 2026-12-03 (sunshine), extended 2026-12-04 to every field: counts
+    // elapsed hours where Open-Meteo actually returned a reading for that
+    // field (including a real 0, e.g. calm wind or a dry hour), as opposed to
+    // the key being null/missing entirely. See the `*_data_available` totals
+    // fields below for why each is tracked separately from its own running
+    // sum/cumulative value.
     let sunshineHoursWithData = 0;
+    let tempHoursWithData = 0;
+    let humidityHoursWithData = 0;
+    let precipHoursWithData = 0;
+    let windHoursWithData = 0;
 
     times.forEach((t, hIdx) => {
       if (!t.startsWith(obsDate)) return;
       const hour = parseInt(t.slice(11, 13), 10);
       if (!Number.isFinite(hour) || hour > cutoffHour) return; // never ingest unelapsed hours
 
-      const temp = round(locData.hourly.temperature_2m[hIdx] ?? 0, 1);
-      const rh = Math.min(100, Math.max(0, round(locData.hourly.relative_humidity_2m[hIdx] ?? 0, 0)));
-      const rain = round(nonNegative(locData.hourly.precipitation[hIdx] ?? 0), 2);
-      const wind = round(nonNegative(locData.hourly.wind_speed_10m[hIdx] ?? 0), 1);
+      const tempRaw = locData.hourly.temperature_2m[hIdx];
+      if (tempRaw !== null && tempRaw !== undefined) tempHoursWithData += 1;
+      const temp = round(tempRaw ?? 0, 1);
+
+      const rhRaw = locData.hourly.relative_humidity_2m[hIdx];
+      if (rhRaw !== null && rhRaw !== undefined) humidityHoursWithData += 1;
+      const rh = Math.min(100, Math.max(0, round(rhRaw ?? 0, 0)));
+
+      const precipRaw = locData.hourly.precipitation[hIdx];
+      if (precipRaw !== null && precipRaw !== undefined) precipHoursWithData += 1;
+      const rain = round(nonNegative(precipRaw ?? 0), 2);
+
+      const windRaw = locData.hourly.wind_speed_10m[hIdx];
+      if (windRaw !== null && windRaw !== undefined) windHoursWithData += 1;
+      const wind = round(nonNegative(windRaw ?? 0), 1);
+
       const sunRaw = locData.hourly.sunshine_duration?.[hIdx];
       if (sunRaw !== null && sunRaw !== undefined) sunshineHoursWithData += 1;
       const sunHrs = Math.min(1, round(nonNegative(sunRaw ?? 0) / 3600, 2));
@@ -275,10 +292,14 @@ export function parseIngestionResults(
       max_temp_c: finalStep?.max_temp_c === -Infinity ? 0 : finalStep?.max_temp_c ?? 0,
       min_temp_c: finalStep?.min_temp_c === Infinity ? 0 : finalStep?.min_temp_c ?? 0,
       total_sunshine_hrs: round(finalStep?.cum_sunshine_hrs ?? 0, 1),
-      // false only when EVERY elapsed hour came back with no sunshine
-      // reading at all (not just a day with a genuinely low/zero total) —
+      // false only when EVERY elapsed hour came back with no reading at all
+      // for that field (not just a day with a genuinely low/zero total) —
       // see the production incident note on ClusterMetrics in types.ts.
       sunshine_data_available: sunshineHoursWithData > 0,
+      temp_data_available: tempHoursWithData > 0,
+      humidity_data_available: humidityHoursWithData > 0,
+      precip_data_available: precipHoursWithData > 0,
+      wind_data_available: windHoursWithData > 0,
     };
 
     clusterMetrics.push({
@@ -332,13 +353,32 @@ export function computeRiskFlags(m: {
   avg_humidity_pct: number;
   total_sunshine_hrs: number;
   sunshine_data_available: boolean;
+  temp_data_available: boolean;
+  humidity_data_available: boolean;
+  precip_data_available: boolean;
+  wind_data_available: boolean;
   max_temp_c: number;
   avg_wind_kmh: number;
 }): RiskFlag[] {
   const flags: RiskFlag[] = [];
 
   // Rainfall: flood / feeder-road waterlogging risk for haulage and logistics.
-  if (m.total_precip_mm >= RISK_THRESHOLDS.rainfallAlertMm) {
+  //
+  // ADDED 2026-12-04: gated on precip_data_available for the same reason as
+  // the sunshine/drying-risk gate below — a missing precipitation reading
+  // defaults to 0 mm internally, and without this gate a fully-missing day
+  // would silently read as "No rainfall observed" (or worse, a genuinely
+  // present-but-unread heavy-rain day would read as dry) instead of an
+  // honest "data unavailable."
+  if (!m.precip_data_available) {
+    flags.push({
+      code: "precip_data_unavailable",
+      label: "Rainfall data unavailable",
+      severity: "info",
+      detail:
+        "No precipitation reading was available from the weather provider for this cluster today — rainfall risk assessment is skipped rather than assumed from a missing value.",
+    });
+  } else if (m.total_precip_mm >= RISK_THRESHOLDS.rainfallAlertMm) {
     flags.push({
       code: "heavy_rainfall",
       label: "Heavy rainfall observed",
@@ -373,14 +413,28 @@ export function computeRiskFlags(m: {
   // nowhere near the poles) and which this very check would have escalated
   // into a fabricated drying-risk alert. An unmeasured day gets its own
   // honest flag instead of a guess built on a phantom zero.
-  if (!m.sunshine_data_available) {
-    flags.push({
-      code: "sunshine_data_unavailable",
-      label: "Sunshine data unavailable",
-      severity: "info",
-      detail:
-        "No sunshine-duration reading was available from the weather provider for this cluster today — drying-risk assessment is skipped rather than assumed from a missing value.",
-    });
+  // ADDED 2026-12-04: drying risk needs BOTH humidity and sunshine, so a
+  // missing reading in either one is reason enough to skip the composite
+  // call rather than reason over a defaulted 0 in just one of the two.
+  if (!m.sunshine_data_available || !m.humidity_data_available) {
+    if (!m.sunshine_data_available) {
+      flags.push({
+        code: "sunshine_data_unavailable",
+        label: "Sunshine data unavailable",
+        severity: "info",
+        detail:
+          "No sunshine-duration reading was available from the weather provider for this cluster today — drying-risk assessment is skipped rather than assumed from a missing value.",
+      });
+    }
+    if (!m.humidity_data_available) {
+      flags.push({
+        code: "humidity_data_unavailable",
+        label: "Humidity data unavailable",
+        severity: "info",
+        detail:
+          "No humidity reading was available from the weather provider for this cluster today — drying-risk assessment is skipped rather than assumed from a missing value.",
+      });
+    }
   } else if (
     m.avg_humidity_pct >= RISK_THRESHOLDS.dryingAlertHumidityPct &&
     m.total_sunshine_hrs < RISK_THRESHOLDS.dryingAlertMaxSunHrs
@@ -404,7 +458,20 @@ export function computeRiskFlags(m: {
   }
 
   // Heat stress on crops, livestock, and outdoor labor.
-  if (m.max_temp_c >= RISK_THRESHOLDS.heatAlertC) {
+  //
+  // ADDED 2026-12-04: gated on temp_data_available — a missing temperature
+  // reading defaults to 0°C internally, which would simply suppress a real
+  // heat alert rather than fabricate one, but the day should still be
+  // flagged as unmeasured rather than silently read as "no heat risk."
+  if (!m.temp_data_available) {
+    flags.push({
+      code: "temp_data_unavailable",
+      label: "Temperature data unavailable",
+      severity: "info",
+      detail:
+        "No temperature reading was available from the weather provider for this cluster today — heat-stress assessment is skipped rather than assumed from a missing value.",
+    });
+  } else if (m.max_temp_c >= RISK_THRESHOLDS.heatAlertC) {
     flags.push({
       code: "heat_stress",
       label: "Severe heat observed",
@@ -421,7 +488,19 @@ export function computeRiskFlags(m: {
   }
 
   // Wind: dust, transpiration stress, and light-structure/logistics risk.
-  if (m.avg_wind_kmh >= RISK_THRESHOLDS.windWatchKmh) {
+  //
+  // ADDED 2026-12-04: gated on wind_data_available for the same reason as
+  // precipitation above — a missing reading defaults to 0 km/h internally,
+  // which would otherwise read as "calm" rather than "unmeasured."
+  if (!m.wind_data_available) {
+    flags.push({
+      code: "wind_data_unavailable",
+      label: "Wind data unavailable",
+      severity: "info",
+      detail:
+        "No wind-speed reading was available from the weather provider for this cluster today — wind risk assessment is skipped rather than assumed from a missing value.",
+    });
+  } else if (m.avg_wind_kmh >= RISK_THRESHOLDS.windWatchKmh) {
     flags.push({
       code: "high_wind",
       label: "Elevated wind speeds observed",
@@ -444,16 +523,17 @@ export function buildCompactTelemetry(clusterMetrics: ClusterMetrics[]) {
   return clusterMetrics.map((m) => ({
     zone: m.geo_zone,
     location: `${m.state_label} (${m.cluster_name})`,
-    rainMm: m.total_precip_mm,
-    rhPct: m.avg_humidity_pct,
-    windKmh: m.avg_wind_kmh,
-    avgC: m.avg_temp_c,
-    maxC: m.max_temp_c,
-    minC: m.min_temp_c,
-    // ADDED 2026-12-03: null (not a fabricated 0) when no real sunshine
-    // reading was obtained — see sunshine_data_available on ClusterMetrics.
-    // buildAiPrompt() below tells the model explicitly what a null here
-    // means, so it reports "data unavailable" instead of "zero hours".
+    // ADDED 2026-12-03 (sunshine), extended 2026-12-04 to every field: null
+    // (not a fabricated 0) when no real reading was obtained for that field
+    // — see the *_data_available flags on ClusterMetrics. buildAiPrompt()
+    // below tells the model explicitly what a null here means, so it
+    // reports "data unavailable" instead of a confident wrong number.
+    rainMm: m.precip_data_available ? m.total_precip_mm : null,
+    rhPct: m.humidity_data_available ? m.avg_humidity_pct : null,
+    windKmh: m.wind_data_available ? m.avg_wind_kmh : null,
+    avgC: m.temp_data_available ? m.avg_temp_c : null,
+    maxC: m.temp_data_available ? m.max_temp_c : null,
+    minC: m.temp_data_available ? m.min_temp_c : null,
     sunHrs: m.sunshine_data_available ? m.total_sunshine_hrs : null,
     flags: m.risk_flags.map((f) => f.label),
   }));
@@ -487,9 +567,10 @@ export function buildAiPrompt(
     `language) and must never assert an agronomic risk that isn't backed by a flag or`,
     `a plainly-stated number in the telemetry itself.`,
     "",
-    `A null "sunHrs" value for a cluster means no sunshine reading was available`,
-    `from the weather provider that day — say the data is unavailable for that`,
-    `cluster; never report a null as "zero hours of sunshine" or any other number.`,
+    `A null value for any telemetry field (rainMm, rhPct, windKmh, avgC, maxC, minC,`,
+    `sunHrs) for a cluster means no reading was available from the weather provider`,
+    `for that field that day — say the data is unavailable for that cluster and`,
+    `metric; never report a null as zero, or as any other number.`,
     "",
     "Telemetry (JSON):",
     JSON.stringify(compactTelemetry),

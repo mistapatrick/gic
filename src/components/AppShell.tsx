@@ -150,7 +150,7 @@ export function AppShell(props: AppShellProps) {
       {/* Desktop sidebar */}
       <nav
         aria-label="Primary"
-        className="fixed inset-y-0 left-0 z-40 hidden w-60 flex-col border-r border-brand-grey-green bg-brand-white lg:flex"
+        className="fixed inset-y-0 left-0 z-40 hidden w-60 flex-col border-r border-brand-grey-green bg-brand-white lg:flex print:hidden"
       >
         <Link href="/" className="flex items-center border-b border-brand-grey-green px-5 py-4">
           <GicLogo showTagline={false} />
@@ -189,7 +189,7 @@ export function AppShell(props: AppShellProps) {
       {/* Mobile bottom tab bar */}
       <nav
         aria-label="Primary"
-        className="fixed inset-x-0 bottom-0 z-40 flex border-t border-brand-grey-green bg-brand-white/95 backdrop-blur-md lg:hidden"
+        className="fixed inset-x-0 bottom-0 z-40 flex border-t border-brand-grey-green bg-brand-white/95 backdrop-blur-md lg:hidden print:hidden"
         style={{ paddingBottom: "env(safe-area-inset-bottom, 0px)" }}
       >
         {bottomBarItems.map((item) => {
@@ -212,7 +212,7 @@ export function AppShell(props: AppShellProps) {
       </nav>
 
       {/* Content */}
-      <div className="flex min-h-screen flex-col pb-16 lg:pb-0 lg:pl-60">
+      <div className="flex min-h-screen flex-col pb-16 lg:pb-0 lg:pl-60 print:pb-0 print:pl-0">
         <div className="flex-1">{props.children}</div>
         <Footer />
       </div>

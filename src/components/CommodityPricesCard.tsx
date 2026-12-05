@@ -1,30 +1,23 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { TrendingUp } from "lucide-react";
+import Link from "next/link";
+import { ChevronDown, ChevronRight } from "lucide-react";
 import { getSupabaseBrowserClient } from "@/lib/supabase/client";
 import { isFeatureEnabled } from "@/lib/feature-flags";
 import {
   reconcileCommodityPrices,
   normalizeManualCommodityEntry,
+  groupReconciledByCommodity,
   type NormalizedPriceObservation,
-  type ReconciledCommodityPrice,
+  type CommodityPriceCardData,
 } from "@/lib/domains/commodity-prices/price-types";
 import type { CommodityPriceEntryPayload } from "@/lib/domains/commodity-prices/entry-schema";
-import { ScenarioPanel } from "@/components/ScenarioPanel";
-import type { ScenarioSet } from "@/lib/scenarios/scenario-logic";
-// Reused as-is from production-conditions: ADDED 2026-12-01 so the Produce
-// Prices list shows the same per-commodity emoji as Produce Stats, rather
-// than a plain text row. getCropEmoji() is an exact-match lookup keyed by
-// the canonical TRACKED_COMMODITIES names (see crop-emoji.ts) — it falls
-// back to the generic seedling emoji for any commodity.commodity string
-// that doesn't match exactly. NBS/World Bank RTFP/FEWS_NET rows are
-// matched by this same canonical-name logic on ingest, so they always
-// resolve to a specific emoji; an AFEX manual entry only does if the
-// staffer typed the commodity exactly as FAOSTAT names it (e.g. "Cocoa
-// beans", not "Cocoa") — a free-form field by design (see
-// entry-schema.ts), so this is a known, honest gap rather than a bug.
-import { getCropEmoji } from "@/lib/domains/production-conditions/crop-emoji";
+import {
+  getCropEmoji,
+  getCropCategory,
+  CROP_CATEGORIES,
+} from "@/lib/domains/production-conditions/crop-emoji";
 
 interface ObservationRow {
   commodity: string;
@@ -41,15 +34,11 @@ interface ObservationRow {
 interface PublishedManualEntry {
   entry_date: string;
   payload: CommodityPriceEntryPayload;
-  // ADDED 2026-11-28: was fetched nowhere — source_note sits on the
-  // manual_data_entries row itself, not inside payload, and used to be
-  // dropped at the query boundary before normalizeManualCommodityEntry ever
-  // saw it. See price-types.ts's NormalizedPriceObservation.sourceNote.
   source_note: string | null;
 }
 
 // Generous enough to cover the latest period for every (commodity, source)
-// combination this domain tracks (15 commodities x up to 2 automated
+// combination this domain tracks (15+ commodities x up to 2 automated
 // sources), without needing a "latest per group" database view —
 // reconcileCommodityPrices itself narrows this down to one observation per
 // source per group.
@@ -57,92 +46,61 @@ const RECENT_OBSERVATIONS_LIMIT = 500;
 const RECENT_MANUAL_ENTRIES_LIMIT = 100;
 
 /**
- * Public dashboard card for commodity_prices, now a mix of automated
- * sources (NBS, World Bank RTFP, FEWS NET — commodity_price_observations)
- * and a manual one (AFEX, and any ad hoc "OTHER" entry —
- * manual_data_entries, status='published' only). Both are fetched via the
- * anon browser client against their respective public-read RLS policies,
- * normalized into one shape, and reconciled: each source's own figure
- * stays visible, with a cross-agency average shown only where sources
- * measuring the same thing (retail prices) agree on commodity/unit —
- * AFEX's exchange spot price is never blended into that average, since it
- * measures a structurally different thing. Hidden entirely while
- * feature_flags.commodity_prices is false.
+ * Public dashboard card for commodity_prices — REWORKED for the redesign
+ * round starting 2026-12-04 (see claude/gic-phase-1-build-plan.md) into a
+ * lightweight, scannable LIST per the user's confirmed "drill-down list +
+ * detail page" decision. This card no longer renders per-source pills,
+ * observation history, or a "Model scenarios" button inline — all of that
+ * moved to the dedicated detail page (/commodity-prices/[commodity], see
+ * CommodityPriceDetailView.tsx), which is exactly what fixed the user's
+ * "jumbled up with too much info" complaint about the old single-page
+ * accordion layout.
+ *
+ * Still a mix of automated sources (NBS, World Bank RTFP, FEWS NET —
+ * commodity_price_observations) and a manual one (AFEX, and any ad hoc
+ * "OTHER" entry — manual_data_entries, status='published' only), both
+ * fetched via the anon browser client against their respective public-read
+ * RLS policies, normalized into one shape, and reconciled — see
+ * reconcileCommodityPrices' own comment for why AFEX's exchange-spot price
+ * is never blended into the cross-agency retail average. Hidden entirely
+ * while feature_flags.commodity_prices is false.
  *
  * FEWS_NET rows get a SECOND, independent gate
  * (feature_flags.commodity_prices_fewsnet) on top of the domain-wide flag
- * above: the weekly ingest writes them regardless, but they're filtered
- * out of what this card actually reconciles and displays until that flag
- * is separately switched on — the user's explicit request, so FEWS NET
- * data can accumulate for review without silently entering the public
- * reconciled average the moment the broader commodity_prices flag goes
- * live for NBS/World Bank RTFP.
+ * above, same as before this rework.
  */
-function groupKey(g: { commodity: string; priceType: string; unit: string; currency: string; region: string }): string {
-  return `${g.commodity}::${g.priceType}::${g.unit}::${g.currency}::${g.region}`;
-}
-
 export function CommodityPricesCard() {
   const [enabled, setEnabled] = useState<boolean | null>(null);
-  const [scenariosEnabled, setScenariosEnabled] = useState(false);
-  const [reconciled, setReconciled] = useState<ReconciledCommodityPrice[]>([]);
+  const [reconciled, setReconciled] = useState<ReturnType<typeof reconcileCommodityPrices>>([]);
   const [error, setError] = useState<string | null>(null);
 
-  // Sub-phase 6 Step 2 pilot — see ProductionConditionsCard.tsx's identical
-  // pattern for the reasoning (one group in flight/shown at a time,
-  // user-triggered only). A "group" here is keyed by groupKey() rather than
-  // commodity alone, since a commodity can have more than one reconciled
-  // group (e.g. AFEX's exchange-spot price alongside NBS/World Bank RTFP's
-  // retail price) that must never be modeled together.
-  const [activeGroupKey, setActiveGroupKey] = useState<string | null>(null);
-  const [activeCommodityLabel, setActiveCommodityLabel] = useState<string | null>(null);
-  const [scenarioLoading, setScenarioLoading] = useState(false);
-  const [scenarioError, setScenarioError] = useState<string | null>(null);
-  const [scenarioData, setScenarioData] = useState<ScenarioSet | null>(null);
+  // Collapsed-by-default category sections (Task #110), carried over
+  // unchanged by this rework — same reasoning as ProductionConditionsCard.tsx's
+  // identical pattern: a short menu of category names beats scrolling past
+  // every category to reach the one you want.
+  const [expandedCategories, setExpandedCategories] = useState<Set<string>>(
+    () => new Set([CROP_CATEGORIES[0]])
+  );
 
-  async function handleGenerateScenario(group: ReconciledCommodityPrice) {
-    setActiveGroupKey(groupKey(group));
-    setActiveCommodityLabel(group.commodity);
-    setScenarioLoading(true);
-    setScenarioError(null);
-    setScenarioData(null);
-    try {
-      const res = await fetch("/api/scenarios/commodity-prices", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          commodity: group.commodity,
-          priceType: group.priceType,
-          unit: group.unit,
-          currency: group.currency,
-          region: group.region,
-        }),
-      });
-      const body = await res.json();
-      if (!res.ok) {
-        setScenarioError(body.error ?? "Could not model scenarios for this commodity.");
-        return;
-      }
-      setScenarioData(body as ScenarioSet);
-    } catch {
-      setScenarioError("Could not reach the scenario modeling service.");
-    } finally {
-      setScenarioLoading(false);
-    }
+  function toggleCategory(category: string) {
+    setExpandedCategories((prev) => {
+      const next = new Set(prev);
+      if (next.has(category)) next.delete(category);
+      else next.add(category);
+      return next;
+    });
   }
 
   useEffect(() => {
     let cancelled = false;
 
     async function load() {
-      const [flagOn, fewsNetOn, scenariosFlagOn] = await Promise.all([
+      const [flagOn, fewsNetOn] = await Promise.all([
         isFeatureEnabled("commodity_prices"),
         isFeatureEnabled("commodity_prices_fewsnet"),
-        isFeatureEnabled("commodity_prices_scenarios"),
       ]);
       if (cancelled) return;
       setEnabled(flagOn);
-      setScenariosEnabled(scenariosFlagOn);
       if (!flagOn) return;
 
       try {
@@ -206,11 +164,20 @@ export function CommodityPricesCard() {
 
   if (enabled === null || enabled === false) return null;
 
+  const byCategory = new Map<string, CommodityPriceCardData[]>();
+  for (const cardData of groupReconciledByCommodity(reconciled)) {
+    const category = getCropCategory(cardData.commodity);
+    const list = byCategory.get(category) ?? [];
+    list.push(cardData);
+    byCategory.set(category, list);
+  }
+
   return (
     <div className="rounded-xl border border-brand-grey-green bg-brand-white p-6 shadow-sm">
       <h2 className="text-base font-semibold text-brand-teal-dark">Commodity prices</h2>
       <p className="mt-1 text-sm text-brand-muted">
-        NBS and World Bank RTFP update automatically; AFEX is entered manually once reviewed.
+        Tap a crop to see every price source and a scenario briefing. NBS and World Bank RTFP
+        update automatically; AFEX is entered manually once reviewed.
       </p>
 
       {error && <p className="mt-4 rounded-md bg-red-50 px-3 py-2 text-sm text-red-700">{error}</p>}
@@ -218,68 +185,84 @@ export function CommodityPricesCard() {
       {!error && reconciled.length === 0 ? (
         <p className="mt-4 text-sm text-brand-muted">No commodity price data yet.</p>
       ) : (
-        <>
-          {/* Sub-phase 6 Step 2 pilot — see ProductionConditionsCard.tsx's
-              identical placement/reasoning. */}
-          {scenariosEnabled && activeGroupKey && activeCommodityLabel && (
-            <ScenarioPanel
-              commodity={activeCommodityLabel}
-              loading={scenarioLoading}
-              error={scenarioError}
-              scenario={scenarioData}
-            />
-          )}
-
-          <ul className="mt-4 space-y-3">
-            {reconciled.map((group) => (
-              <li
-                key={groupKey(group)}
-                className="border-b border-brand-grey-green/40 pb-2 last:border-none"
+        CROP_CATEGORIES.map((category) => {
+          const items = byCategory.get(category);
+          if (!items || items.length === 0) return null;
+          const expanded = expandedCategories.has(category);
+          return (
+            <section key={category} className="mt-5 first:mt-4">
+              <button
+                type="button"
+                onClick={() => toggleCategory(category)}
+                aria-expanded={expanded}
+                className="flex w-full items-center justify-between gap-2 py-1 text-left"
               >
-                <div className="flex items-baseline justify-between">
-                  <span className="inline-flex items-center gap-1.5 text-sm font-medium text-brand-ink">
-                    <span className="text-base" aria-hidden="true">
-                      {getCropEmoji(group.commodity)}
-                    </span>
-                    <span>
-                      {group.commodity}
-                      <span className="ml-1.5 text-xs font-normal text-brand-muted">
-                        ({group.priceType === "exchange_spot" ? "exchange spot" : group.priceType})
-                      </span>
-                    </span>
+                <h3 className="text-[11px] font-bold uppercase tracking-wider text-brand-muted">
+                  {category}{" "}
+                  <span className="font-medium normal-case text-brand-ink-soft">
+                    ({items.length})
                   </span>
-                  {group.average !== null && (
-                    <span className="text-sm font-semibold text-brand-teal-dark">
-                      avg {group.currency} {group.average.toFixed(2)}/{group.unit.replace("NGN per ", "")}
-                    </span>
-                  )}
-                </div>
-                <ul className="mt-1 space-y-0.5">
-                  {group.observations.map((obs) => (
-                    <li key={obs.source} className="flex justify-between text-xs text-brand-ink-soft">
-                      <span>{obs.source}</span>
-                      <span>
-                        {obs.currency} {obs.value.toFixed(2)}/{obs.unit.replace("NGN per ", "")} · {obs.periodDate}
-                      </span>
-                    </li>
-                  ))}
-                </ul>
-                {scenariosEnabled && (
-                  <button
-                    type="button"
-                    onClick={() => handleGenerateScenario(group)}
-                    disabled={scenarioLoading}
-                    className="mt-1.5 flex items-center gap-1 rounded-md border border-brand-teal/30 bg-brand-mint-pale/60 px-2 py-1 text-[10px] font-semibold text-brand-teal-dark transition hover:bg-brand-mint-pale disabled:cursor-not-allowed disabled:opacity-50"
-                  >
-                    <TrendingUp className="h-3 w-3" aria-hidden="true" />
-                    Model scenarios
-                  </button>
-                )}
-              </li>
-            ))}
-          </ul>
-        </>
+                </h3>
+                <ChevronDown
+                  className={`h-3.5 w-3.5 shrink-0 text-brand-muted transition-transform ${
+                    expanded ? "rotate-180" : ""
+                  }`}
+                  aria-hidden="true"
+                />
+              </button>
+              <ul className={`mt-1 divide-y divide-brand-grey-green/40 ${expanded ? "" : "hidden print:block"}`}>
+                {items.map((cardData) => (
+                  <CommodityPriceListRow key={cardData.commodity} cardData={cardData} />
+                ))}
+              </ul>
+            </section>
+          );
+        })
       )}
     </div>
+  );
+}
+
+/**
+ * One tappable row per commodity — the "list" half of the drill-down
+ * architecture. Shows just enough to scan (emoji, name, one headline
+ * figure, a source-count badge when there's more than one) and nothing
+ * else; every other detail (per-source pills, full observation history,
+ * the scenario briefing link) lives on the detail page this row links to.
+ */
+function CommodityPriceListRow({ cardData }: { cardData: CommodityPriceCardData }) {
+  // The first variant is already the most broadly useful one
+  // (groupReconciledByCommodity sorts retail/National first) — good enough
+  // for a one-line headline figure; the detail page lets the user switch.
+  const headline = cardData.variants[0];
+  const hasMultipleVariants = cardData.variants.length > 1;
+
+  return (
+    <li>
+      <Link
+        href={`/commodity-prices/${encodeURIComponent(cardData.commodity)}`}
+        className="flex items-center justify-between gap-2 py-2.5 hover:bg-brand-mint-pale/40"
+      >
+        <span className="flex min-w-0 items-center gap-2">
+          <span className="text-lg shrink-0" aria-hidden="true">
+            {getCropEmoji(cardData.commodity)}
+          </span>
+          <span className="truncate text-sm font-medium text-brand-ink">{cardData.commodity}</span>
+        </span>
+        <span className="flex shrink-0 items-center gap-2">
+          {headline?.average !== null && headline !== undefined && (
+            <span className="text-xs font-semibold text-brand-teal-dark">
+              {headline.currency} {headline.average.toFixed(2)}/{headline.unit.replace("NGN per ", "")}
+            </span>
+          )}
+          {hasMultipleVariants && (
+            <span className="rounded-full bg-brand-grey-green/60 px-1.5 py-0.5 text-[10px] font-semibold text-brand-ink-soft">
+              {cardData.variants.length} sources
+            </span>
+          )}
+          <ChevronRight className="h-4 w-4 text-brand-muted" aria-hidden="true" />
+        </span>
+      </Link>
+    </li>
   );
 }
