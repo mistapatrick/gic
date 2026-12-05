@@ -62,3 +62,25 @@ export function getCommodityPricesResolutionHorizon(now: Date): ResolutionHorizo
     targetResolutionDate: toDateOnly(target),
   };
 }
+
+/**
+ * ADDED 2026-12-05 for the unified /api/scenarios/commodity route (see
+ * migration 0014_unified_commodity_scenario_flag.sql) — a single scenario
+ * now spans both production_conditions AND commodity_price_observations
+ * data for one crop, so it needs one shared horizon rather than either
+ * domain's own. Pegged to the commodity-prices window (the nearer of the
+ * two): prices update roughly every 2-3 weeks, production data only once a
+ * year, so the price print is honestly the next real-world event this
+ * combined scenario could be checked against — describing it as "the next
+ * FAOSTAT release" instead would imply a year-long horizon for a scenario
+ * that also leans on much-fresher price telemetry.
+ */
+export function getCommodityOverviewResolutionHorizon(now: Date): ResolutionHorizon {
+  const target = new Date(now.getTime());
+  target.setUTCDate(target.getUTCDate() + COMMODITY_PRICES_RESOLUTION_WINDOW_DAYS);
+  return {
+    description:
+      "the next NBS/World Bank RTFP weekly price print (expected within 2-3 weeks), with FAOSTAT's next annual production release still a year or more out",
+    targetResolutionDate: toDateOnly(target),
+  };
+}
