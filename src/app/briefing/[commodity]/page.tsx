@@ -61,7 +61,7 @@ export default async function BriefingPage({
 
   return (
     <div className="min-h-screen bg-brand-white">
-      <DomainPageHeader title={`Briefing — ${commodity}`} />
+      <DomainPageHeader title={`Briefing — ${commodity}`} backHref="/commodity-prices" backLabel="Back" />
       <main className="mx-auto max-w-4xl px-4 py-8 lg:px-8 print:max-w-none print:px-6 print:py-4">
         <BriefingView
           commodity={commodity}

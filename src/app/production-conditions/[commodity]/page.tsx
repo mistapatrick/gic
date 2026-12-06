@@ -28,7 +28,7 @@ export default async function ProductionConditionDetailPage({
 
   return (
     <div className="min-h-screen bg-brand-white">
-      <DomainPageHeader title={commodity} />
+      <DomainPageHeader title={commodity} backHref="/production-conditions" backLabel="Produce stats" />
       <main className="mx-auto max-w-4xl px-4 py-8 lg:px-8">
         {enabled ? (
           <DomainCardErrorBoundary domainLabel="Production conditions">

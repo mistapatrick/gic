@@ -28,7 +28,7 @@ export default async function CommodityPriceDetailPage({
 
   return (
     <div className="min-h-screen bg-brand-white">
-      <DomainPageHeader title={commodity} />
+      <DomainPageHeader title={commodity} backHref="/commodity-prices" backLabel="Produce prices" />
       <main className="mx-auto max-w-4xl px-4 py-8 lg:px-8">
         {enabled ? (
           <DomainCardErrorBoundary domainLabel="Commodity prices">
