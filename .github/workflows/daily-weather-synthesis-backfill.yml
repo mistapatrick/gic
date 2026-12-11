@@ -1,0 +1,48 @@
+name: Daily 0300 WAT Weather Synthesis Backfill
+
+# Heals weather reports whose raw telemetry is present but whose AI prose is
+# missing — the placeholder days a self-healed (late-firing) nightly run, or a
+# live run whose own AI call failed, leaves behind. It runs
+# scripts/backfill-missing-weather-synthesis.ts directly on this runner (no
+# Vercel route, so no 60s Hobby-tier ceiling on the AI calls), the same
+# direct-run pattern as weekly-production-conditions-bulk-direct-ingest.yml.
+#
+# Why this cron exists: the backfill script was written for exactly this job
+# but was never wired to a schedule, so once a day got a placeholder summary
+# nothing ever revisited it and the "no AI synthesis" notice stayed on the
+# dashboard forever. This closes that loop.
+#
+# Timing: 02:00 UTC == 03:00 WAT, a few hours after the 22:45 UTC nightly
+# ingest. By then the previous day has already been self-healed (its raw
+# telemetry recovered), so this run finds the placeholder row and fills in the
+# real synthesis. Idempotent: a day that already has real prose is skipped by
+# the script's own placeholder-only query, and a day whose AI call fails here
+# is simply retried on the next daily run.
+on:
+  schedule:
+    - cron: "0 2 * * *"
+  workflow_dispatch: # Manual trigger / re-run from the GitHub UI
+
+jobs:
+  backfill-synthesis:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Backfill missing weather synthesis directly against Supabase
+        env:
+          NEXT_PUBLIC_SUPABASE_URL: ${{ secrets.NEXT_PUBLIC_SUPABASE_URL }}
+          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+          GOOGLE_GENERATIVE_AI_API_KEY: ${{ secrets.GOOGLE_GENERATIVE_AI_API_KEY }}
+          GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
+        run: npm run backfill:weather-synthesis

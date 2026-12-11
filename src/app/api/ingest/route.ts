@@ -7,6 +7,7 @@ import { getSupabaseAdminClient } from "@/lib/supabase/admin";
 import { isAuthorizedBearer } from "@/lib/auth/cron-auth";
 import {
   AgentReportSchema,
+  AI_SYNTHESIS_INCOMPLETE_SUMMARY,
   buildAiPrompt,
   buildCompactTelemetry,
   buildOpenMeteoUrl,
@@ -15,6 +16,7 @@ import {
   getPreviousLagosDate,
   OpenMeteoResponseSchema,
   parseIngestionResults,
+  PLACEHOLDER_SUMMARIES,
   RECONSTRUCTED_NO_SYNTHESIS_SUMMARY,
   type ClusterRow,
 } from "@/lib/domains/weather/ingest-logic";
@@ -118,7 +120,7 @@ export async function POST(req: NextRequest) {
   try {
     const { data: prevReport } = await supabaseAdmin
       .from("daily_observed_reports")
-      .select("cutoff_hour_wat")
+      .select("cutoff_hour_wat, national_summary, regional_insights")
       .eq("obs_date", previousDate)
       .maybeSingle();
 
@@ -134,12 +136,29 @@ export async function POST(req: NextRequest) {
         if (backfillHourlyErr) {
           console.error("[ingest] previous-day self-heal hourly upsert failed:", backfillHourlyErr);
         } else {
+          // NEVER clobber a real synthesis. The self-heal's only job is to
+          // recover the previous day's raw telemetry (its hourly rows, full
+          // cluster_metrics, and a true cutoff of 23). If a completed run
+          // already wrote a genuine national_summary for that day, a later
+          // self-heal must keep it — overwriting it with the placeholder is
+          // exactly the regression that made working synthesis disappear from
+          // days whose row happened to carry a cutoff below 23. A summary
+          // counts as real when it is non-empty and not one of the known
+          // placeholders; in that case we preserve both it and its
+          // regional_insights, and only refresh cutoff_hour_wat +
+          // cluster_metrics. Otherwise we (re)write the reconstructed
+          // placeholder, which the backfill:weather-synthesis script later
+          // heals into real prose. Either way the raw data is recovered.
+          const existingSummary = (prevReport?.national_summary ?? "").trim();
+          const hasRealSummary =
+            existingSummary.length > 0 && !PLACEHOLDER_SUMMARIES.includes(existingSummary);
+
           const { error: backfillReportErr } = await supabaseAdmin.from("daily_observed_reports").upsert(
             {
               obs_date: previousDate,
               cutoff_hour_wat: 23,
-              national_summary: RECONSTRUCTED_NO_SYNTHESIS_SUMMARY,
-              regional_insights: [],
+              national_summary: hasRealSummary ? prevReport!.national_summary : RECONSTRUCTED_NO_SYNTHESIS_SUMMARY,
+              regional_insights: hasRealSummary ? (prevReport!.regional_insights ?? []) : [],
               cluster_metrics: backfill.clusterMetrics,
               generated_at: nowIso,
             },
@@ -209,8 +228,7 @@ export async function POST(req: NextRequest) {
     // the dashboard's charts still update even if the AI brief fails for the
     // night. Save a neutral placeholder summary rather than losing the run.
     aiBrief = {
-      national_summary:
-        "Observed telemetry for all 29 clusters was ingested successfully, but the AI synthesis step did not complete for this run.",
+      national_summary: AI_SYNTHESIS_INCOMPLETE_SUMMARY,
       regional_insights: [],
     };
   }

@@ -20,10 +20,11 @@
  * was already captured correctly by the self-heal write, only the AI prose
  * on top of it was ever missing.
  *
- * Finds candidate rows by an exact match against
- * RECONSTRUCTED_NO_SYNTHESIS_SUMMARY (the literal string the self-heal path
- * writes) rather than a fuzzy substring search, so this can never pick up
- * an unrelated report by accident. A row whose AI call fails here (through
+ * Finds candidate rows by an exact match against the known placeholder
+ * summaries (PLACEHOLDER_SUMMARIES: the self-heal path's reconstructed text
+ * AND the live run's own "synthesis did not complete" fallback) rather than a
+ * fuzzy substring search, so this can never pick up an unrelated report by
+ * accident. A row whose AI call fails here (through
  * the full three-leg fallback chain) is left untouched for the next run of
  * this same script to retry — same non-fatal, best-effort posture as the
  * self-heal path itself.
@@ -56,7 +57,7 @@ import {
   AgentReportSchema,
   buildAiPrompt,
   buildCompactTelemetry,
-  RECONSTRUCTED_NO_SYNTHESIS_SUMMARY,
+  PLACEHOLDER_SUMMARIES,
 } from "../src/lib/domains/weather/ingest-logic";
 import type { ClusterMetrics } from "../src/lib/types";
 
@@ -89,7 +90,12 @@ async function main() {
   const { data, error } = await admin
     .from("daily_observed_reports")
     .select("obs_date, cutoff_hour_wat, cluster_metrics")
-    .eq("national_summary", RECONSTRUCTED_NO_SYNTHESIS_SUMMARY)
+    // Both placeholder kinds: the reconstructed self-heal write AND the live
+    // run's own "AI synthesis step did not complete" fallback. Either means
+    // the telemetry is present but the prose is missing, which is exactly what
+    // this script exists to fill. Matching only the reconstructed string used
+    // to leave graceful-degrade days blank forever.
+    .in("national_summary", [...PLACEHOLDER_SUMMARIES])
     .order("obs_date", { ascending: true });
 
   if (error) {

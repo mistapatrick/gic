@@ -31,6 +31,26 @@ export const AgentReportSchema = z.object({
 export const RECONSTRUCTED_NO_SYNTHESIS_SUMMARY =
   "This report was reconstructed automatically by the following night's ingestion run, after the scheduled run for this date did not complete in time. No AI synthesis was generated for this catch-up write.";
 
+// The exact text route.ts step 6 writes when the live run's own AI call fails
+// through the whole fallback chain: the telemetry saved fine, only the prose
+// didn't. Like RECONSTRUCTED_NO_SYNTHESIS_SUMMARY, this is a placeholder with
+// no real synthesis behind it. Named here (rather than left inline in route.ts)
+// so the self-heal path can recognise it as "not a real summary" and the
+// backfill:weather-synthesis script can heal these days too, not only the
+// reconstructed ones. Both placeholders are the complete set of
+// "telemetry present, synthesis missing" markers this product writes.
+export const AI_SYNTHESIS_INCOMPLETE_SUMMARY =
+  "Observed telemetry for all 29 clusters was ingested successfully, but the AI synthesis step did not complete for this run.";
+
+// Every placeholder national_summary that stands in for a real synthesis.
+// The self-heal path treats a summary in this set as safe to overwrite, and
+// never overwrites one outside it; the backfill:weather-synthesis script heals
+// exactly the rows whose summary is in this set.
+export const PLACEHOLDER_SUMMARIES: readonly string[] = [
+  RECONSTRUCTED_NO_SYNTHESIS_SUMMARY,
+  AI_SYNTHESIS_INCOMPLETE_SUMMARY,
+];
+
 /**
  * Pure, side-effect-free ingestion logic, factored out of the route handler
  * so it can be unit-tested directly (no live Supabase, no live Open-Meteo,
