@@ -126,6 +126,17 @@ export interface ScenarioGenerationInput {
    * compute dates itself).
    */
   resolutionHorizonDescription: string;
+  /** Optional canonical unit the gradable prediction should be expressed in
+   * — e.g. "Nigerian naira per kilogram (NGN/kg), retail" or "tonnes
+   * (annual production quantity)". Added 2026-12-11 for Sub-phase 7's
+   * resolution job: when present, the prompt instructs the model to express
+   * predicted_range_low/high (and `unit`) in exactly this unit, so a due
+   * prediction can be graded deterministically against the real observed
+   * figure (which the caller records in scenario_predictions.resolution_unit
+   * alongside resolution_signal). Omitted for a domain whose scenarios are
+   * not being auto-resolved, in which case the model keeps expressing the
+   * range in whatever unit the input data uses, exactly as before. */
+  resolutionUnit?: string;
   /** Optional domain-specific "today's date + season" framing — e.g.
    * crop-calendar/season-context.ts's getNigeriaSeasonCalendarNote() +
    * getCommoditySeasonCalendarContext() — added 2026-11-28 so a scenario
@@ -213,6 +224,14 @@ export function buildScenarioPrompt(input: ScenarioGenerationInput): string {
         "them below the telemetry above, and never let a single web article override what the " +
         "actual weather/price/production data shows.\n\n"
       : "\n\n") +
+    (input.resolutionUnit
+      ? `This scenario will be graded against a real observed figure when it resolves, so every ` +
+        `branch's predicted_range_low and predicted_range_high MUST be expressed in exactly this ` +
+        `unit: ${input.resolutionUnit}. Set each branch's \`unit\` field to this same unit. If a ` +
+        `branch genuinely cannot support a numeric prediction in this unit, set its range and ` +
+        `unit to null rather than switching to a different unit — a mismatched unit cannot be ` +
+        `graded.\n\n`
+      : "") +
     `This scenario resolves against ${input.resolutionHorizonDescription}. Never invent a ` +
     "figure, year, or trend the data above doesn't support — ground every branch in what's " +
     "actually given. The telemetry above may be sparse, irregularly spaced, or cover only a " +

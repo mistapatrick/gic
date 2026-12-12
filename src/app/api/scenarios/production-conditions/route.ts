@@ -166,6 +166,7 @@ export async function POST(req: NextRequest) {
     region: "National",
     compactTelemetry,
     resolutionHorizonDescription: horizon.description,
+    resolutionUnit: "tonnes (annual production quantity)",
     seasonalContext,
     weatherContext,
     priceContext,
@@ -205,6 +206,10 @@ export async function POST(req: NextRequest) {
       force_majeure_caveat: branch.force_majeure_caveat,
       target_resolution_date: horizon.targetResolutionDate,
       resolution_metric: `FAOSTAT production_quantity for ${commodity}, National, ${horizon.description}`,
+      // Machine-resolvable target (migration 0015): graded against the next
+      // FAOSTAT production_quantity figure, in tonnes.
+      resolution_signal: "production",
+      resolution_unit: "tonnes",
     }))
   );
 

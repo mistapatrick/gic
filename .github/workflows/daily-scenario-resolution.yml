@@ -1,0 +1,43 @@
+name: Daily 0400 WAT Scenario Resolution
+
+# Grades due scenario predictions against the real observed figures in GIC's
+# own tables and writes the track record (prediction_outcomes). Runs
+# scripts/resolve-due-scenarios.ts directly on the runner — the same
+# direct-run pattern as daily-weather-synthesis-backfill.yml — because
+# grading is pure arithmetic over Supabase data, needs no Vercel route, and
+# has no AI call (so no AI keys here, unlike the synthesis backfill).
+#
+# Only auto-grades predictions that carry a machine-resolvable target
+# (resolution_signal + resolution_unit, set from migration 0015 on) and whose
+# observed figure is both in and in a matching unit. Everything else is left
+# active for the super-admin human-confirm queue — see the script header.
+# Idempotent: a prediction already resolved is simply not re-selected.
+#
+# Timing: 03:00 UTC == 04:00 WAT, an hour after the synthesis backfill, well
+# clear of the nightly ingest window.
+on:
+  schedule:
+    - cron: "0 3 * * *"
+  workflow_dispatch: # Manual trigger / re-run from the GitHub UI
+
+jobs:
+  resolve-scenarios:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Resolve due scenario predictions against observed data
+        env:
+          NEXT_PUBLIC_SUPABASE_URL: ${{ secrets.NEXT_PUBLIC_SUPABASE_URL }}
+          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+        run: npm run resolve:scenarios

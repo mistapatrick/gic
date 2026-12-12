@@ -207,6 +207,7 @@ export async function POST(req: NextRequest) {
     region,
     compactTelemetry,
     resolutionHorizonDescription: horizon.description,
+    resolutionUnit: `${unit} (${priceType})`,
     seasonalContext,
     weatherContext,
     productionContext,
@@ -241,6 +242,11 @@ export async function POST(req: NextRequest) {
       force_majeure_caveat: branch.force_majeure_caveat,
       target_resolution_date: horizon.targetResolutionDate,
       resolution_metric: `Reconciled ${priceType} price for ${commodity} (${unit}, ${region}), ${horizon.description}`,
+      // Machine-resolvable target (migration 0015): graded against the next
+      // reconciled price observation for this commodity, in the same unit the
+      // reconciliation group uses.
+      resolution_signal: "price",
+      resolution_unit: unit,
     }))
   );
 

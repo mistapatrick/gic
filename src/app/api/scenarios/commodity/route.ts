@@ -56,6 +56,15 @@ export const maxDuration = 60;
 
 const RATE_LIMIT = { limit: 5, windowMs: 10 * 60_000 };
 
+// The canonical unit this route's scenarios are graded against (migration
+// 0015). The *_PROMPT form is the human-readable instruction handed to the
+// model so it denominates every predicted range in this exact unit; the
+// *_CANONICAL form is what's stored in scenario_predictions.resolution_unit
+// and compared (via normalizeUnit) against the observed price row's own unit
+// by the resolution job. Both describe the same quantity: retail NGN per kg.
+const COMMODITY_OVERVIEW_RESOLUTION_UNIT_PROMPT = "Nigerian naira per kilogram (NGN/kg), retail";
+const COMMODITY_OVERVIEW_RESOLUTION_UNIT_CANONICAL = "NGN/kg";
+
 const RequestSchema = z.object({
   commodity: z.string().min(1).max(200),
 });
@@ -234,6 +243,7 @@ export async function POST(req: NextRequest) {
     region: "National",
     compactTelemetry,
     resolutionHorizonDescription: horizon.description,
+    resolutionUnit: COMMODITY_OVERVIEW_RESOLUTION_UNIT_PROMPT,
     seasonalContext,
     weatherContext,
     webResearchContext,
@@ -267,6 +277,13 @@ export async function POST(req: NextRequest) {
       force_majeure_caveat: branch.force_majeure_caveat,
       target_resolution_date: horizon.targetResolutionDate,
       resolution_metric: `Combined production & price outlook for ${commodity}, National, ${horizon.description}`,
+      // Machine-resolvable target (migration 0015): this fused outlook's
+      // horizon is pegged to the next price print (see
+      // getCommodityOverviewResolutionHorizon), so price is the signal the
+      // resolution job grades it against, in the canonical NGN/kg retail unit
+      // the prompt denominated the range in.
+      resolution_signal: "price",
+      resolution_unit: COMMODITY_OVERVIEW_RESOLUTION_UNIT_CANONICAL,
     }))
   );
 

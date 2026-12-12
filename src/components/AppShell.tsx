@@ -14,6 +14,7 @@ import {
   LogIn,
   MapPin,
   CalendarDays,
+  Target,
 } from "lucide-react";
 import { GicLogo } from "./GicLogo";
 import { SignOutButton } from "./SignOutButton";
@@ -117,6 +118,13 @@ function buildNavItems(props: AppShellProps): NavItem[] {
       href: "/crop-calendar",
       icon: CalendarDays,
       status: props.domainStatus.cropCalendar,
+      sidebarOnly: true,
+    },
+    {
+      key: "track_record",
+      label: "Track record",
+      href: "/track-record",
+      icon: Target,
       sidebarOnly: true,
     },
     accountItem,
