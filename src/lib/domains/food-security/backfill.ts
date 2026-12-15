@@ -37,6 +37,48 @@ const APPLICATION_NAME = "Growthly Intelligence Centre";
 const APPLICATION_EMAIL = "yusuf@growthlysolutions.com";
 const PAGE_LIMIT = 1000;
 
+// Rate-limit resilience (added 2026-12-15). A real full-backfill run failed
+// with HTTP 429 at offset 48000 and 0 rows written: HDX HAPI's Nigeria
+// food-security series spans every admin level, phase, projection type and
+// reference period back to 2014 (tens of thousands of rows), and paging
+// through all of it with no backoff and no pacing trips HDX's rate limit.
+// These give the paging a chance to breathe: a Retry-After-aware backoff on a
+// 429, and a short gap between pages so a long run doesn't hammer the API.
+const MAX_429_RETRIES = 5;
+const BASE_BACKOFF_MS = 2_000;
+const MAX_BACKOFF_MS = 15_000;
+const INTER_PAGE_DELAY_MS = 800;
+const MAX_PAGES = 100; // hard stop against a misbehaving endpoint looping forever
+
+// Which admin levels GIC actually stores. The live Food Security page shows
+// the current classification BY STATE, so national (0) and state (1) are all
+// that is needed or displayed; the 774 LGA (admin level 2) rows are the bulk
+// of the payload and nothing renders them. Filtering to these at write time
+// keeps the table (and the ingest's rate-limit exposure) small, and is the
+// "state + national only" scope chosen for this domain.
+export const STORED_ADMIN_LEVELS = [0, 1] as const;
+
+export function isStoredAdminLevel(level: number): boolean {
+  return (STORED_ADMIN_LEVELS as readonly number[]).includes(level);
+}
+
+/** HTTP error that carries the status (and a parsed Retry-After, when HDX
+ * sends one) so the paging loop can tell a 429 apart from everything else. */
+class HapiHttpError extends Error {
+  status: number;
+  retryAfterMs?: number;
+  constructor(status: number, message: string, retryAfterMs?: number) {
+    super(message);
+    this.name = "HapiHttpError";
+    this.status = status;
+    this.retryAfterMs = retryAfterMs;
+  }
+}
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
 async function fetchJson(url: string, timeoutMs: number): Promise<unknown> {
   const res = await fetch(url, {
     cache: "no-store",
@@ -44,7 +86,13 @@ async function fetchJson(url: string, timeoutMs: number): Promise<unknown> {
     headers: { ...GIC_OUTBOUND_HEADERS, Accept: "application/json" },
   });
   if (!res.ok) {
-    throw new Error(`Request to ${url} failed: HTTP ${res.status}`);
+    let retryAfterMs: number | undefined;
+    const ra = res.headers.get("retry-after");
+    if (ra) {
+      const secs = Number(ra);
+      if (Number.isFinite(secs)) retryAfterMs = secs * 1000;
+    }
+    throw new HapiHttpError(res.status, `Request to ${url} failed: HTTP ${res.status}`, retryAfterMs);
   }
   const contentType = res.headers.get("content-type") ?? "";
   const text = await res.text();
@@ -60,7 +108,27 @@ async function fetchJson(url: string, timeoutMs: number): Promise<unknown> {
   }
 }
 
-async function getAppIdentifier(): Promise<string> {
+/** fetchJson with bounded, Retry-After-aware backoff on HTTP 429. Every other
+ * error (and a 429 past the retry budget) still throws, so a genuine failure
+ * surfaces to a human rather than looping — the same posture as the weather
+ * backfill's own 429 handling. */
+async function fetchPageWithBackoff(url: string, timeoutMs: number): Promise<unknown> {
+  for (let attempt = 0; ; attempt++) {
+    try {
+      return await fetchJson(url, timeoutMs);
+    } catch (err) {
+      if (err instanceof HapiHttpError && err.status === 429 && attempt < MAX_429_RETRIES) {
+        const backoff = Math.min(err.retryAfterMs ?? BASE_BACKOFF_MS * 2 ** attempt, MAX_BACKOFF_MS);
+        console.warn(`[food-security] HTTP 429 — backing off ${backoff}ms (attempt ${attempt + 1}/${MAX_429_RETRIES})`);
+        await sleep(backoff);
+        continue;
+      }
+      throw err;
+    }
+  }
+}
+
+export async function getAppIdentifier(): Promise<string> {
   const url = `${HAPI_BASE}/api/v2/encode_app_identifier?application=${encodeURIComponent(
     APPLICATION_NAME
   )}&email=${encodeURIComponent(APPLICATION_EMAIL)}`;
@@ -109,30 +177,44 @@ function extractRecords(responseJson: unknown): Array<Record<string, unknown>> {
  * every week by the steady-state cron. See fetchFoodSecurityIncrementalChunk
  * below for the weekly route's own narrower caller.
  */
+/**
+ * Pages through HDX HAPI, invoking onPage(records) for each page as it
+ * arrives — so a caller can write each page immediately (per-page progress
+ * that a later 429 can't throw away) instead of accumulating everything and
+ * writing only at the end (the pattern that lost all 48 pages on the failed
+ * run). Backs off on 429 and paces between pages. Stops when a page returns
+ * fewer rows than PAGE_LIMIT.
+ */
+export async function fetchFoodSecurityPages(
+  appIdentifier: string,
+  opts: { startDate?: string },
+  onPage: (records: Array<Record<string, unknown>>) => Promise<void> | void
+): Promise<void> {
+  let offset = 0;
+  const startDateParam = opts.startDate ? `&start_date=${encodeURIComponent(opts.startDate)}` : "";
+
+  for (let page = 0; page < MAX_PAGES; page++) {
+    const url =
+      `${HAPI_BASE}/api/v2/food-security-nutrition-poverty/food-security` +
+      `?location_code=NGA&output_format=json&limit=${PAGE_LIMIT}&offset=${offset}` +
+      `${startDateParam}&app_identifier=${encodeURIComponent(appIdentifier)}`;
+    const json = await fetchPageWithBackoff(url, 30_000);
+    const records = extractRecords(json);
+    await onPage(records);
+    if (records.length < PAGE_LIMIT) break;
+    offset += PAGE_LIMIT;
+    await sleep(INTER_PAGE_DELAY_MS);
+  }
+}
+
 async function fetchAllPages(
   appIdentifier: string,
   startDate?: string
 ): Promise<Array<Record<string, unknown>>> {
   const all: Array<Record<string, unknown>> = [];
-  let offset = 0;
-  const startDateParam = startDate ? `&start_date=${encodeURIComponent(startDate)}` : "";
-
-  // Unconditional pagination loop per HDX's own documented guidance (see
-  // this file's header comment) — stops once a page returns fewer rows
-  // than PAGE_LIMIT, which also correctly terminates a single-page result.
-  // A hard cap keeps a misbehaving endpoint from looping forever.
-  for (let page = 0; page < 50; page++) {
-    const url =
-      `${HAPI_BASE}/api/v2/food-security-nutrition-poverty/food-security` +
-      `?location_code=NGA&output_format=json&limit=${PAGE_LIMIT}&offset=${offset}` +
-      `${startDateParam}&app_identifier=${encodeURIComponent(appIdentifier)}`;
-    const json = await fetchJson(url, 30_000);
-    const records = extractRecords(json);
+  await fetchFoodSecurityPages(appIdentifier, { startDate }, (records) => {
     all.push(...records);
-    if (records.length < PAGE_LIMIT) break;
-    offset += PAGE_LIMIT;
-  }
-
+  });
   return all;
 }
 
@@ -170,7 +252,13 @@ export function parseFoodSecurityBackfillChunk(
 }
 
 export async function writeFoodSecurityBackfillChunk(records: Array<Record<string, unknown>>): Promise<number> {
-  const rows = parseFoodSecurityBackfillChunk(records);
+  // State + national only: drop the LGA (admin level 2) rows that make up the
+  // bulk of HDX's payload and that nothing in the product displays. Applied
+  // here so every caller (admin backfill, weekly incremental route, the
+  // direct-run script) stores the same scope. See STORED_ADMIN_LEVELS.
+  const rows = parseFoodSecurityBackfillChunk(records).filter((r) =>
+    isStoredAdminLevel(Number(r.adminLevel))
+  );
   if (rows.length === 0) return 0;
 
   const admin = getSupabaseAdminClient();

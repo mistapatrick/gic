@@ -1,0 +1,39 @@
+name: Daily 2335 WAT Weather Catch-up
+
+# Self-healing safety net for the weather telemetry. Calls the catch-up
+# endpoint, which completes any missing or partial days in the last week from
+# Open-Meteo's archive API. On a normal night it finds nothing to do; after a
+# dropped or late nightly run it closes the gap automatically instead of the
+# dashboard sitting on a stale "latest complete day" until someone runs a
+# manual backfill.
+#
+# IMPORTANT: this is a *backup* trigger. GitHub Actions' own scheduler is
+# best-effort and has been observed dropping scheduled runs for days at a time
+# (that unreliability is the very problem this endpoint exists to heal), so the
+# primary, reliable trigger for both /api/ingest and this endpoint should be an
+# external cron (a dedicated cron service, or Vercel Cron) hitting them on a
+# real schedule — see the deployment notes. This workflow is the second line of
+# defence, not the only one.
+#
+# 22:35 UTC == 23:35 WAT, right after the nightly ingest's 23:15 slot, so on a
+# night both fire the day is already written and the catch-up is a no-op.
+on:
+  schedule:
+    - cron: "35 22 * * *"
+  workflow_dispatch: # Manual trigger / re-run from the GitHub UI
+
+jobs:
+  trigger-catchup:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Call Vercel weather catch-up endpoint
+        run: |
+          HTTP_STATUS=$(curl -s -o response.json -w "%{http_code}" \
+            -X POST "${{ secrets.VERCEL_APP_URL }}/api/ingest/weather-catchup" \
+            -H "Authorization: Bearer ${{ secrets.CRON_SECRET }}" \
+            -H "Content-Type: application/json")
+          cat response.json
+          if [ "$HTTP_STATUS" -ne 200 ]; then
+            echo "Catch-up failed with HTTP $HTTP_STATUS"
+            exit 1
+          fi

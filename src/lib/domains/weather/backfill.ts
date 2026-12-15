@@ -155,7 +155,7 @@ export interface ParsedBackfillChunk {
   }>;
 }
 
-const BACKFILL_PLACEHOLDER_SUMMARY =
+export const BACKFILL_PLACEHOLDER_SUMMARY =
   "Backfilled historical telemetry. This date was ingested ahead of GIC's launch, " +
   "before any personnel were reviewing live data, so no AI synthesis was generated " +
   "for it — the cluster metrics and risk flags below are computed directly from the " +

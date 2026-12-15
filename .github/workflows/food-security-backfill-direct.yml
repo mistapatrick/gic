@@ -1,0 +1,37 @@
+name: Food Security Full Backfill (direct, manual)
+
+# One-time / occasional full backfill of food_security from HDX HAPI, run
+# directly on the runner so it is not bound by Vercel's 60-second ceiling.
+# The admin Backfill panel path times out on this domain because HDX's Nigeria
+# series is tens of thousands of rows across ~48 pages; this script pages
+# through them with per-page writes, 429 backoff, and pacing, and stores only
+# state + national (admin levels 0 and 1).
+#
+# Manual trigger only (workflow_dispatch). Ongoing freshness is handled by the
+# existing weekly incremental food-security ingest; this is for the initial
+# load and for re-running after a long gap. Same direct-run pattern as
+# weekly-production-conditions-bulk-direct-ingest.yml.
+on:
+  workflow_dispatch:
+
+jobs:
+  backfill-food-security:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Backfill food security directly against Supabase
+        env:
+          NEXT_PUBLIC_SUPABASE_URL: ${{ secrets.NEXT_PUBLIC_SUPABASE_URL }}
+          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+        run: npm run backfill:food-security
