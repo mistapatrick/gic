@@ -1,0 +1,31 @@
+name: Daily 0430 WAT Scenario Adaptation
+
+# Sub-phase 6 Step 3. Records how each still-active, not-yet-due prediction is
+# tracking against the latest observed data, appending a note only when the
+# standing has materially shifted. Pure arithmetic over Supabase, no AI call —
+# same direct-run pattern as daily-scenario-resolution.yml. Runs after the
+# resolution pass (03:00 UTC) so a prediction that resolved today is no longer
+# active and isn't also adapted.
+on:
+  schedule:
+    - cron: "30 3 * * *"
+  workflow_dispatch:
+
+jobs:
+  adapt-scenarios:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+      - name: Install dependencies
+        run: npm ci
+      - name: Record adaptation notes for active predictions
+        env:
+          NEXT_PUBLIC_SUPABASE_URL: ${{ secrets.NEXT_PUBLIC_SUPABASE_URL }}
+          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+        run: npm run adapt:scenarios

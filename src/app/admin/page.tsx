@@ -6,6 +6,7 @@ import { SignOutButton } from "@/components/SignOutButton";
 import { AdminAccountsPanel } from "@/components/AdminAccountsPanel";
 import { BackfillPanel } from "@/components/BackfillPanel";
 import { ManualEntryReviewPanel } from "@/components/ManualEntryReviewPanel";
+import { ScenarioResolutionPanel } from "@/components/ScenarioResolutionPanel";
 import { ProductionConditionsBulkUploadPanel } from "@/components/ProductionConditionsBulkUploadPanel";
 import { CommodityPricesBulkUploadPanel } from "@/components/CommodityPricesBulkUploadPanel";
 import { WorldBankRtfpUploadPanel } from "@/components/WorldBankRtfpUploadPanel";
@@ -64,6 +65,10 @@ export default async function AdminPage() {
 
         <div className="mt-6">
           <ManualEntryReviewPanel />
+        </div>
+
+        <div className="mt-6">
+          <ScenarioResolutionPanel />
         </div>
       </div>
     </main>
